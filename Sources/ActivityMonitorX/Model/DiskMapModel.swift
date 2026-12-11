@@ -87,8 +87,9 @@ final class DiskMapModel {
         if case .volume(let volume) = target { progressTotal = volume.usedBytes ?? volume.totalBytes - volume.freeBytes } else { progressTotal = nil }
         tree = nil
         focus = []
-        // An index path of the old tree names another item in the new one.
+        // An index path of the old tree names another item in the new one. View > Refresh (⌘R) works while the Rename sheet shows.
         selected = nil
+        renaming = nil
         progress = nil
         error = nil
         stopped = false
