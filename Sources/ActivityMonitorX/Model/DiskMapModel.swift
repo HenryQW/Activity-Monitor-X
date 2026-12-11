@@ -87,8 +87,9 @@ final class DiskMapModel {
         if case .volume(let volume) = target { progressTotal = volume.usedBytes ?? volume.totalBytes - volume.freeBytes } else { progressTotal = nil }
         tree = nil
         focus = []
-        // An index path of the old tree names another item in the new one.
+        // An index path of the old tree names another item in the new one. View > Refresh (⌘R) works while the Rename sheet shows.
         selected = nil
+        renaming = nil
         progress = nil
         error = nil
         stopped = false
@@ -169,16 +170,7 @@ final class DiskMapModel {
     }
 
     /// The item's file path; nil for grouped small items, which have no one path.
-    func path(_ indexPath: [Int]) -> String? {
-        guard let tree else { return nil }
-        var node = tree.root, path = tree.rootPath
-        for i in indexPath {
-            node = node.children[i]
-            if node.kind == .smaller { return nil }
-            path = (path as NSString).appendingPathComponent(node.name)
-        }
-        return path
-    }
+    func path(_ indexPath: [Int]) -> String? { tree?.path(indexPath) }
 
     private func finish(_ result: Result<DiskTree, any Error>, generation: Int, root: String, elapsed: Duration) {
         guard generation == self.generation else { return }
