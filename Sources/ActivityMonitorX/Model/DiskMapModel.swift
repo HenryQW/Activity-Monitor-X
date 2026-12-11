@@ -169,16 +169,7 @@ final class DiskMapModel {
     }
 
     /// The item's file path; nil for grouped small items, which have no one path.
-    func path(_ indexPath: [Int]) -> String? {
-        guard let tree else { return nil }
-        var node = tree.root, path = tree.rootPath
-        for i in indexPath {
-            node = node.children[i]
-            if node.kind == .smaller { return nil }
-            path = (path as NSString).appendingPathComponent(node.name)
-        }
-        return path
-    }
+    func path(_ indexPath: [Int]) -> String? { tree?.path(indexPath) }
 
     private func finish(_ result: Result<DiskTree, any Error>, generation: Int, root: String, elapsed: Duration) {
         guard generation == self.generation else { return }

@@ -20,6 +20,16 @@ import Testing
         #expect([tree[[0]].items, tree.root.items, tree[[0]].count, tree.root.count] == [2, 4, 2, 4])
     }
 
+    /// The crash of 2026-12-11: the context menu of a trashed last item drew again with its old index path.
+    @Test func pathOfRemovedItemIsNil() {
+        var tree = Self.tree()
+        #expect(tree.path([1]) == "/r/c")
+        tree.remove(at: [1])
+        #expect(tree.path([1]) == nil)
+        #expect(tree.path([0, 1]) == "/r/d/b")
+        #expect(tree.path([0, 2]) == nil)
+    }
+
     @Test func renameKeepsOrderAndSizes() {
         var tree = Self.tree()
         tree.rename(at: [0, 1], to: "z")

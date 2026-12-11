@@ -1,3 +1,5 @@
+import Foundation
+
 /// The result of one Disk Map scan. Children are values, so a folded subtree frees its memory at once.
 public struct DiskTree: Sendable {
     public struct Node: Sendable, Identifiable {
@@ -27,6 +29,19 @@ public struct DiskTree: Sendable {
     public var simplified: Bool
 
     public subscript(path: [Int]) -> Node { path.reduce(root) { $0.children[$1] } }
+
+    /// The item's file path; nil for grouped small items, which have no one path, and for a stale index path: a menu
+    /// built for an item that was moved to the Trash draws once more after the tree drops it.
+    public func path(_ indexPath: [Int]) -> String? {
+        var node = root, path = rootPath
+        for i in indexPath {
+            guard node.children.indices.contains(i) else { return nil }
+            node = node.children[i]
+            if node.kind == .smaller { return nil }
+            path = (path as NSString).appendingPathComponent(node.name)
+        }
+        return path
+    }
 
     /// Drops the item and takes its size, items and nodes off every folder above it. A non-empty path.
     public mutating func remove(at path: [Int]) { _ = Self.remove(&root, path[...]) }
