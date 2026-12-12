@@ -251,18 +251,19 @@ public struct ClockWatch: Sendable {
 
     /// A forward step starts the hold. Inside it, the clock going below the mark starts it again, so a step back of
     /// any size cannot end it; only a clock back within 1 h of the true time does.
+    /// A tick that throws keeps `last`, so the next tick sees the same step again.
     public mutating func tick(db: DatabaseQueue, wall: Double, elapsed: Double) throws {
-        defer { last = (wall, elapsed) }
-        guard let last else { return }
+        guard let last else { return self.last = (wall, elapsed) }
         let mark = try Rollup.clockStepMark(db)
         let holding = Rollup.isHolding(mark: mark, now: last.wall)
         if !holding { trueOffset = nil }
         if let offset = trueOffset, abs(wall - elapsed - offset) <= 3600 {
-            trueOffset = nil
             try Rollup.markClockStep(db: db, at: 0)
+            trueOffset = nil
         } else if Rollup.isForwardStep(wall: wall - last.wall, elapsed: elapsed - last.elapsed) || (holding && wall < mark) {
             if !holding { trueOffset = last.wall - last.elapsed }
             try Rollup.markClockStep(db: db, at: wall)
         }
+        self.last = (wall, elapsed)
     }
 }

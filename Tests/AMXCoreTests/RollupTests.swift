@@ -508,6 +508,22 @@ extension RollupTests {
         #expect(try Self.rows(r) == [1920, 1920, 1, 2])
     }
 
+    /// The mark write fails on the step's tick: the next tick must still see the step, or age deletes take the history.
+    @Test func failedMarkWriteSeesTheStepAgain() throws {
+        let r = try Self.history()
+        var watch = ClockWatch()
+        try watch.tick(db: r.db, wall: b, elapsed: 0)
+        for op in ["INSERT", "UPDATE"] {
+            try r.exec("CREATE TRIGGER fail_\(op) BEFORE \(op) ON meta WHEN NEW.key = 'clock_step_at' BEGIN SELECT RAISE(ABORT, 'disk full'); END")
+        }
+        #expect(throws: (any Error).self) { try watch.tick(db: r.db, wall: b + Self.year, elapsed: 5) }
+        try r.exec("DROP TRIGGER fail_INSERT; DROP TRIGGER fail_UPDATE")
+        try watch.tick(db: r.db, wall: b + Self.year + 5, elapsed: 10)
+        try r.run(b + Self.year + 5)
+        let rows = try Self.rows(r)
+        #expect(rows == [1920, 1920, 1, 2])
+    }
+
     /// 100 steps of 55 s back: over 1 h in sum, and still far from the true time.
     @Test func manySmallBackStepsKeepTheHold() throws {
         let r = try Self.history()
