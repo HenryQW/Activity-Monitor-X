@@ -1,6 +1,5 @@
 name: CI
 
-# Each pull request and each push to main builds every target (the app too, not only the tests) and runs the tests.
 # No path filter, so a later required check never stays pending (D96).
 on:
   pull_request:
