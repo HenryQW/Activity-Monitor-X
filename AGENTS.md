@@ -19,7 +19,7 @@ Code: `Sources/AMXCore` (models, schema, queries, rules; no UI), `Sources/CAMX` 
 
 ## Build and test
 
-- `make test`: the only way to run tests (it passes the Swift Testing plugin path).
+- `make test`: the only way to run tests locally (it passes the Swift Testing plugin path). CI (`.github/workflows/ci.yml`) runs `swift test --no-parallel` on Xcode for each PR and push to `main`.
 - `make app`: builds and signs `.build/Activity Monitor X.app` (needs `make cert` once).
 - Signing runs without a prompt (D52): `codesign` has standing access to the key, so builds and installs run unattended. If macOS ever asks, click "Always Allow" once.
 - `make install-app`: copies the app to `/Applications`, no root.

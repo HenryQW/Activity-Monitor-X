@@ -659,3 +659,10 @@ The user was asleep from 02:37. For each decision: the goal, the options, my rec
 - **Options:** A, a row under every tab; B, a row at the end of General only; C, a new About tab.
 - **Call (user):** A. AMX Settings has tabs and no sidebar, so a row under every tab keeps the line in view, as in Rounds. It sits below each tab's form (the Form ignores a bottom safe-area inset and scrolls under it), so the 520 x 600 window does not change size.
 - **Cost if wrong:** one view and one image in the bundle.
+
+## D96: CI builds and tests each pull request and main (user goal)
+
+- **Goal (user):** "Add CI (automatic build and test on each PR)."
+- **Options:** A, a separate `ci.yml` on `xcode-27` for each pull request and each push to `main`; B, add the triggers to `release.yml`; C, `macos-26`.
+- **Call:** A. `release.yml` needs `contents: write` and the signing secrets; a check on pull requests needs neither, so it gets its own file with `contents: read`. C cannot build the app: `StatusMenu.swift` uses `preferredImageVisibility`, a macOS 27 SDK API. `swift build --build-tests` builds the app target too, then `swift test --skip-build --no-parallel` runs the tests one at a time, as the release run does (parallel runs failed there before). No path filter, so a later required check never waits on a `website/`-only pull request. No required check: branch protection is a repository setting for the user.
+- **Cost if wrong:** one workflow file; runner minutes on a public repository are free.

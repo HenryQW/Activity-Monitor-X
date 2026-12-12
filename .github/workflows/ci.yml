@@ -1,0 +1,26 @@
+name: CI
+
+# No path filter, so a later required check never stays pending (D96).
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-test:
+    # macos-26 (Xcode 26) cannot build the app: it uses macOS 27 SDK APIs.
+    runs-on: xcode-27
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Build
+        run: swift build --build-tests
+
+      # Xcode has the Swift Testing plugin, so the plain command works here (`make test` is for Command Line Tools).
+      # One test at a time, as in release.yml: in parallel, the CPU-heavy tests starve the nettop and XPC tests.
+      - name: Test
+        run: swift test --skip-build --no-parallel
