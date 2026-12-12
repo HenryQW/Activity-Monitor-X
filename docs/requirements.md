@@ -167,6 +167,6 @@ Rules:
 
 ## DAT: History data
 
-- **DAT-1** After a forward clock step of over 1 h that `amxd` sees while it runs (wall time against a clock that counts sleep), no history is deleted by age for 24 h; the size cap still runs. A wrong clock at start is not covered.
-- **DAT-2** When nettop's sample times of two blocks are not 2.5 to 10 s apart (a DST change, a clock step), that tick stores no network rates.
+- **DAT-1** After a forward clock step of over 1 h that `amxd` sees while it runs (wall time against a clock that counts sleep), no history is deleted by age for 24 h; the size cap still runs. Another step inside the 24 h starts them again, unless the clock is back within 1 h of the true time: then age deletes resume. A wrong clock at start is not covered (D97).
+- **DAT-2** When nettop's sample times of two blocks are not 2.5 to 10 s apart (a DST change, a clock step), that tick gets no network rates and stores 0, as when nettop stalls.
 - **DAT-3** A `groups.json` that is a symbolic link stays a link when groups are saved: the save writes to its target.
