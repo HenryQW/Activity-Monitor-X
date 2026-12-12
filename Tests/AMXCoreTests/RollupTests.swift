@@ -434,3 +434,64 @@ extension RollupTests {
         #expect(!Rollup.isForwardStep(wall: -3600, elapsed: 5))
     }
 }
+
+/// The daemon's clock check over several ticks: `elapsed` is a clock that counts sleep.
+extension RollupTests {
+    private static func ticks(_ watch: inout ClockWatch, _ r: Rig, _ clock: [(wall: Double, elapsed: Double)]) throws {
+        for c in clock { try watch.tick(db: r.db, wall: c.wall, elapsed: c.elapsed) }
+    }
+
+    @Test func partialBackStepKeepsTheHold() throws {
+        let r = try Self.history()
+        var watch = ClockWatch()
+        let back = b + Self.year - 3600 + 10
+        try Self.ticks(&watch, r, [(b, 0), (b + Self.year, 5), (back, 10)])
+        try r.run(back)
+        try r.run(back + 23 * 3600)
+        #expect(try Self.rows(r) == [1920, 1920, 1, 2])
+    }
+
+    @Test func backToTheTrueTimeResumesAgeDeletes() throws {
+        let r = try Self.history()
+        // Past the hour tier's window at the true time: the only row that goes.
+        try r.exec("INSERT INTO system_hour(bucket, samples) VALUES (\(b - 100 * 86_400), 1)")
+        var watch = ClockWatch()
+        try Self.ticks(&watch, r, [(b, 0), (b + Self.year, 5), (b + 10, 10)])
+        try r.run(b + 10)
+        #expect(try Self.rows(r) == [1920, 1920, 1, 2])
+    }
+
+    @Test func restartInsideTheHoldKeepsIt() throws {
+        let r = try Self.history()
+        var before = ClockWatch()
+        try Self.ticks(&before, r, [(b, 0), (b + Self.year, 5)])
+        var after = ClockWatch()
+        try Self.ticks(&after, r, [(b + Self.year + 3600, 100), (b + Self.year + 3605, 105)])
+        try r.run(b + Self.year + 23 * 3600)
+        #expect(try Self.rows(r) == [1920, 1920, 1, 2])
+        try r.run(b + Self.year + 25 * 3600)
+        #expect(try Self.rows(r) == [0, 0, 0, 1])
+    }
+
+    /// After a restart there is no true timeline: a step back inside the hold starts it again.
+    @Test func restartThenBackStepHoldsAgain() throws {
+        let r = try Self.history()
+        var before = ClockWatch()
+        try Self.ticks(&before, r, [(b, 0), (b + Self.year, 5)])
+        var after = ClockWatch()
+        let back = b + Self.year - 10 * 86_400
+        try Self.ticks(&after, r, [(b + Self.year + 60, 100), (back, 105)])
+        try r.run(back + 23 * 3600)
+        #expect(try Self.rows(r) == [1920, 1920, 1, 2])
+    }
+
+    @Test func secondForwardStepStartsTheHoldAgain() throws {
+        let r = try Self.history()
+        var watch = ClockWatch()
+        let second = b + Self.year + 30 * 86_400
+        try Self.ticks(&watch, r, [(b, 0), (b + Self.year, 5), (b + Self.year + 20 * 3600, 5 + 20 * 3600),
+                                   (second, 10 + 20 * 3600)])
+        try r.run(second + 23 * 3600)
+        #expect(try Self.rows(r) == [1920, 1920, 1, 2])
+    }
+}
