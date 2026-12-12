@@ -366,3 +366,71 @@ private struct Rig {
         #expect(try r.count("process_samples") == 15_000)
     }
 }
+
+/// A clock set forward (C2): history that age deletes would take, 2 h to 80 days before `b`.
+extension RollupTests {
+    private static func history() throws -> Rig {
+        let r = try Rig()
+        _ = try r.addProcess(lastSeen: b - 3600)
+        try r.db.write { db in
+            for h in 0..<(24 * 80) {
+                for table in ["process_hour", "system_hour"] {
+                    let process = table == "process_hour" ? "process_id, " : "", id = table == "process_hour" ? "1, " : ""
+                    try db.execute(sql: "INSERT INTO \(table)(\(process)bucket, samples, cpu_avg, cpu_max) VALUES (\(id)?, 60, 5, 5)",
+                                   arguments: [b - Double(h + 2) * 3600])
+                }
+            }
+            try db.execute(sql: "INSERT INTO events(ts, kind, severity, message) VALUES (?, 'k', 1, 'm')", arguments: [b - 86_400])
+            try db.execute(sql: "INSERT INTO meta(key, value) VALUES ('minute_watermark', ?), ('hour_watermark', ?)",
+                           arguments: [b - 120, b - 3600])
+        }
+        return r
+    }
+
+    private static func rows(_ r: Rig) throws -> [Int] {
+        try ["process_hour", "system_hour", "events", "processes"].map { try r.count($0) }
+    }
+
+    private static let year = 365 * 86_400.0
+
+    @Test func forwardStepHoldsAgeDeletes() throws {
+        let r = try Self.history()
+        try Rollup.markClockStep(db: r.db, at: b + Self.year)
+        try r.run(b + Self.year)
+        try r.run(b + Self.year + 86_000)
+        #expect(try Self.rows(r) == [1920, 1920, 1, 2])
+    }
+
+    /// The Mac slept: both clocks moved, so there is no step and the age deletes run.
+    @Test func longSleepTrimsAsUsual() throws {
+        #expect(!Rollup.isForwardStep(wall: 8 * 3600, elapsed: 8 * 3600))
+        let r = try Self.history()
+        try r.run(b + Self.year)
+        #expect(try Self.rows(r) == [0, 0, 0, 1])
+    }
+
+    @Test func ageDeletesResume25HoursAfterAStep() throws {
+        let r = try Self.history()
+        try Rollup.markClockStep(db: r.db, at: b + Self.year)
+        try r.run(b + Self.year)
+        try r.run(b + Self.year + 25 * 3600)
+        #expect(try Self.rows(r) == [0, 0, 0, 1])
+    }
+
+    @Test func sizeCapRunsAfterAStep() throws {
+        let r = try Self.history()
+        try Rollup.markClockStep(db: r.db, at: b + Self.year)
+        var policy = RetentionPolicy()
+        policy.maxBytes = 1
+        try r.run(b + Self.year + 60, policy)
+        #expect(try Self.rows(r) == [0, 0, 1, 2])
+    }
+
+    @Test func forwardStepIsWallTimeOverElapsedTime() {
+        #expect(Rollup.isForwardStep(wall: Self.year, elapsed: 5))
+        #expect(Rollup.isForwardStep(wall: 3605 + 1, elapsed: 5))
+        #expect(!Rollup.isForwardStep(wall: 3605, elapsed: 5))
+        #expect(!Rollup.isForwardStep(wall: 5, elapsed: 5))
+        #expect(!Rollup.isForwardStep(wall: -3600, elapsed: 5))
+    }
+}

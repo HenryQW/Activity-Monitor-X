@@ -73,3 +73,18 @@ import Testing
         }
     }
 }
+
+extension GroupStoreTests {
+    /// A `groups.json` kept as a symbolic link (a dotfiles folder) stays a link, and its target gets the groups.
+    @Test func groupSaveKeepsASymlink() throws {
+        let dir = FileManager.default.temporaryDirectory.appending(path: "amx-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let target = dir.appending(path: "kept-groups.json"), link = dir.appending(path: "groups.json")
+        try GroupStore.save([], to: target)
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: target)
+        try GroupStore.save([ProcessGroup(name: "G")], to: link)
+        #expect((try? FileManager.default.destinationOfSymbolicLink(atPath: link.path)) == target.path)
+        #expect(try GroupStore.load(from: target).map(\.name) == ["G"])
+    }
+}

@@ -151,3 +151,34 @@ import Testing
         #expect(r[77] != nil)
     }
 }
+
+extension NettopTests {
+    /// Blocks with nettop's local sample times, received microseconds apart; pid 77 receives 5000 bytes in each 5 s.
+    /// The rate after each block from the second on.
+    private func ratesAcross(_ times: [String]) -> [Double?] {
+        let s = NettopStream(launch: { nil }, clock: { Date(timeIntervalSince1970: 1) })
+        var out: [Double?] = []
+        for (i, time) in times.enumerated() {
+            s.ingest(line: Self.header, at: Date(timeIntervalSince1970: Double(i) / 1000))
+            s.ingest(line: "\(time),x.77,\(1000 + 5000 * i),0,", at: Date(timeIntervalSince1970: Double(i) / 1000))
+            s.ingest(line: Self.header, at: Date(timeIntervalSince1970: (Double(i) + 0.5) / 1000))
+            if i > 0 { out.append(s.rates(alive: [77: id(start: 1)])[77]?.inPerSec) }
+        }
+        return out
+    }
+
+    /// Spring DST change: 01:59:58 is followed 5 s later by 03:00:03. No rate for that tick, then 1000 again.
+    @Test func nettopRateAcrossDSTSpringForward() {
+        #expect(ratesAcross(["01:59:58.000000", "03:00:03.000000", "03:00:08.000000"]) == [nil, 1000])
+    }
+
+    /// Autumn DST change: 01:59:58 is followed 5 s later by 01:00:03.
+    @Test func nettopRateAcrossDSTFallBack() {
+        #expect(ratesAcross(["01:59:58.000000", "01:00:03.000000", "01:00:08.000000"]) == [nil, 1000])
+    }
+
+    /// A clock step back of 4.5 s between two blocks 5 s apart leaves a gap of 0.5 s.
+    @Test func nettopRateAcrossSmallBackStep() {
+        #expect(ratesAcross(["12:00:00.000000", "12:00:00.500000", "12:00:05.500000"]) == [nil, 1000])
+    }
+}
