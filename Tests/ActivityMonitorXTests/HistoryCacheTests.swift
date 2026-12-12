@@ -68,6 +68,19 @@ import Testing
         return a.processes == b.processes && abs(a.average - b.average) <= 1e-9 * b.average && abs(a.peak - b.peak) <= 1e-9 * b.peak
     }
 
+    /// A new range clears the series at once: before its load lands, the series has the new range's bucket.
+    @Test func rangeChangeClearsTheSeries() async throws {
+        let path = try Self.fixture(n: 1_000, names: 1, days: 7)
+        defer { Self.remove(path) }
+        let history = try await Self.model(path, from: Self.end - Self.week, to: Self.end)
+        let week = history.series(of: Self.app)
+        try #require(week.count > 2 && history.range != .day)
+        history.range = .day
+        let day = history.series(of: Self.app)
+        #expect(day.count > 2 && day[1].bucket - day[0].bucket == HistoryRange.day.chartBucket)
+        #expect(day[1].bucket - day[0].bucket != week[1].bucket - week[0].bucket)
+    }
+
     /// A second call is a cache hit; a new span, and a new window with other data, give what a new model computes.
     @Test func appValuesAreCachedUntilAnInputChanges() async throws {
         let path = try Self.fixture(n: 30_000, names: 10, days: 8)

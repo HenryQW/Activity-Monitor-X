@@ -13,10 +13,23 @@ struct LaunchHistoryCard: View {
     let color: Color
     /// Rows a Show More click adds: a grouped Form lays out every row it holds (1.4 s at 980 rows).
     static let page = 100
-    /// The app whose list is shown, and its row count; another app starts with the bars only.
-    private let _shown = State<(key: String, count: Int)?>(initialValue: nil)
+    /// The list's app, range and span, and its row count; any other starts with the bars only.
+    private let _shown = State<(key: ListKey, count: Int)?>(initialValue: nil)
     /// The run under the pointer, and the pointer's place in the chart.
     private let _hover = State<(run: Run, point: CGPoint)?>(initialValue: nil)
+
+    struct ListKey: Equatable {
+        let app: String
+        let range: HistoryRange
+        let custom: ClosedRange<Double>?
+        let span: ClosedRange<Double>?
+    }
+
+    /// The rows shown for `key`, and the next click's rows and the rows left after the shown ones; nil when all show.
+    static func listPage(_ stored: (key: ListKey, count: Int)?, key: ListKey, total: Int) -> (shown: Int, next: (more: Int, left: Int)?) {
+        let shown = min(stored.flatMap { $0.key == key ? $0.count : nil } ?? 0, total)
+        return (shown, shown < total ? (min(page, total - shown), total - shown) : nil)
+    }
 
     struct Run: Equatable {
         let name: String
@@ -102,11 +115,11 @@ struct LaunchHistoryCard: View {
             if launches.isEmpty {
                 Text("No process started or quit in this range").foregroundStyle(.secondary)
             } else {
-                let shown = _shown.wrappedValue.flatMap { $0.key == app.key ? $0.count : nil } ?? 0
+                let key = ListKey(app: app.key, range: history.range, custom: history.custom, span: history.span)
+                let (shown, next) = Self.listPage(_shown.wrappedValue, key: key, total: launches.count)
                 LaunchRows(launches: launches.prefix(shown), format: format)
-                if shown < launches.count {
-                    let left = launches.count - shown, more = min(Self.page, left)
-                    Button("Show \(more.formatted()) More (\(left.formatted()) left)") { _shown.wrappedValue = (app.key, shown + more) }
+                if let (more, left) = next {
+                    Button("Show \(more.formatted()) More (\(left.formatted()) left)") { _shown.wrappedValue = (key, shown + more) }
                         .buttonStyle(.link)
                         .help("Show the next \(more.formatted()) process starts and quits, newest first")
                 }
