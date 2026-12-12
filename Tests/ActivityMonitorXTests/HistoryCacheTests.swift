@@ -5,8 +5,8 @@ import GRDB
 import Observation
 import Testing
 
-/// The audit's measured shape in a week: 1,160 long-lived processes over 120 apps (400 write every hour), plus `n` short
-/// processes of one app, one hour row each.
+/// A week of 1,160 long-lived processes over 120 apps (400 write every hour), plus `n` short processes of one app, one
+/// hour row each.
 @MainActor @Suite(.serialized) struct HistoryCacheTests {
     private final class Flag: @unchecked Sendable { var on = false }
 
@@ -108,7 +108,7 @@ import Testing
         #expect(Self.ids(history.launches(of: app)) == Self.ids(later.launches(of: app)))
     }
 
-    /// The audit's busiest week: 163,000 short processes of one app with 69 names. Prints the first and second calls.
+    /// The busiest week: 163,000 short processes of one app with 69 names. Prints the first and second calls.
     @Test func busyWeekCallTimes() async throws {
         let path = try Self.fixture(n: 163_000, names: 69, days: 7)
         defer { Self.remove(path) }
