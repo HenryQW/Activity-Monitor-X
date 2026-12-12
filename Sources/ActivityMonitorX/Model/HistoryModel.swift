@@ -17,7 +17,7 @@ final class HistoryModel {
         get { shown }
         set { show(newValue, custom: nil) }
     }
-    private var shown: HistoryRange = .day
+    private var shown: HistoryRange = .day { didSet { (rankCache, seriesCache, launchCache) = ([:], [:], [:]) } }
     /// The window chosen in Custom Range; nil is `range` ending now. Set through `show(from:to:)`; a new range clears it.
     private(set) var custom: ClosedRange<Double>?
     func show(from: Double, to: Double) {
@@ -119,7 +119,12 @@ final class HistoryModel {
         let hideQuiet: Bool
     }
     /// Selected sub-span of the range; `ranking` covers it when set.
-    var span: ClosedRange<Double>? { didSet { updateRanking() } }
+    var span: ClosedRange<Double>? {
+        didSet {
+            (rankCache, launchCache) = ([:], [:])
+            updateRanking()
+        }
+    }
     private(set) var stacked: [SeriesPoint] = []
     private(set) var ranking: [AppRank] = []
     private(set) var system: [SystemPoint] = []
@@ -143,12 +148,18 @@ final class HistoryModel {
     /// look up to a minute plus one commit batch old.
     nonisolated private static let exitSlack = 60 + AMX.tick * Double(AMX.ticksPerCommit + 1) + 5
 
-    private var pool: DatabasePool?
+    /// Internal so a test can read a temp database.
+    var pool: DatabasePool?
     private var tracks: [ProcessTrack] = []
     /// Indices of `tracks` the quiet filter moved into Other.
     private var hidden: Set<Int> = []
     /// The last hovered bucket's Other breakdown; cleared with each load.
     @ObservationIgnored private var otherCache: OtherCache?
+    /// `rank(of:)`, `series(of:)` and `launches(of:)` by app key: each filters every track, 0.55 s a focus at 7D with a busy
+    /// app. A load, a range or a span (except for the series) clears them.
+    @ObservationIgnored private var rankCache: [String: AppRank?] = [:]
+    @ObservationIgnored private var seriesCache: [String: [SeriesPoint]] = [:]
+    @ObservationIgnored private var launchCache: [String: [LaunchEvent]] = [:]
     private(set) var end = 0.0
     /// The chart bucket of the data loaded last: while Live starts, the screen still shows that data.
     private(set) var loadedBucket = HistoryRange.day.chartBucket
@@ -245,6 +256,7 @@ final class HistoryModel {
             case .success(let loaded):
                 (end, start, loadedBucket) = (until, loaded.start, range.chartBucket)
                 (tracks, hidden, otherCache) = (loaded.tracks, loaded.hidden, nil)
+                (rankCache, seriesCache, launchCache) = ([:], [:], [:])
                 system = loaded.system
                 events = loaded.events
                 apps = loaded.apps
@@ -278,7 +290,12 @@ final class HistoryModel {
 
     /// One app's single series for the range, at chart resolution.
     func series(of app: AppKey) -> [SeriesPoint] {
-        AppSeries.stacked(tracks.filter { $0.app.key == app.key }, from: start, to: end, bucket: range.chartBucket)
+        // The inputs are read before the cache, so a view that calls it still updates when they change.
+        let (tracks, start, end, bucket) = (tracks, start, end, range.chartBucket)
+        if let series = seriesCache[app.key] { return series }
+        let series = AppSeries.stacked(tracks.filter { $0.app.key == app.key }, from: start, to: end, bucket: bucket)
+        seriesCache[app.key] = series
+        return series
     }
 
     /// The hover bubble's largest processes inside Other, for the chart bucket that starts at `bucket`.
@@ -324,20 +341,28 @@ final class HistoryModel {
 
     /// The app's process starts and quits in the span or range, newest first.
     func launches(of app: AppKey) -> [LaunchEvent] {
-        LaunchEvent.list(tracks.filter { $0.app.key == app.key }, from: span?.lowerBound ?? start, to: span?.upperBound ?? end,
-                         exitedBefore: end - Self.exitSlack)
+        let (tracks, from, to, end) = (tracks, span?.lowerBound ?? start, span?.upperBound ?? end, end)
+        if let launches = launchCache[app.key] { return launches }
+        let launches = LaunchEvent.list(tracks.filter { $0.app.key == app.key }, from: from, to: to, exitedBefore: end - Self.exitSlack)
+        launchCache[app.key] = launches
+        return launches
     }
 
-    /// Selects one chart bucket each side of `ts`, inside the range: a launch's or an alert's time on the chart.
+    /// Selects one chart bucket each side of `ts`, inside the range: a launch's or an alert's time on the chart. A time
+    /// outside the range selects its nearest end.
     func selectTime(around ts: Double) {
+        let ts = min(max(ts, start), end)
         span = max(start, ts - loadedBucket)...min(end, ts + loadedBucket)
     }
 
     /// One app's rank for the span or range, from unfiltered tracks: the inspector and pinned views ignore the quiet filter.
     func rank(of app: AppKey) -> AppRank? {
-        let from = span?.lowerBound ?? start, to = span?.upperBound ?? end
-        return AppSeries.ranking(tracks.filter { $0.app.key == app.key }, from: from, to: to, bucket: range.chartBucket,
-                                 exitedBefore: end - Self.exitSlack).first
+        let (tracks, from, to, end, bucket) = (tracks, span?.lowerBound ?? start, span?.upperBound ?? end, end, range.chartBucket)
+        if let rank = rankCache[app.key] { return rank }
+        let rank = AppSeries.ranking(tracks.filter { $0.app.key == app.key }, from: from, to: to, bucket: bucket,
+                                     exitedBefore: end - Self.exitSlack).first
+        rankCache[app.key] = rank
+        return rank
     }
 
     /// Without a span the ranking is the range's, built with the load. A span is ranked off the main actor:

@@ -1,0 +1,97 @@
+@testable import ActivityMonitorX
+@testable import AMXCore
+import AppKit
+import SwiftUI
+import Testing
+
+/// One layout and draw in an `NSHostingView` on the main actor.
+@MainActor
+func layoutTime(_ view: some View) throws -> Duration {
+    let clock = ContinuousClock(), t = clock.now
+    let host = NSHostingView(rootView: view)
+    host.frame = NSRect(x: 0, y: 0, width: 300, height: 900)
+    host.layoutSubtreeIfNeeded()
+    let rep = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+    host.cacheDisplay(in: host.bounds, to: rep)
+    return clock.now - t
+}
+
+@MainActor @Suite struct LaunchHistoryTests {
+    private static func process(_ id: Int, _ name: String, start: Double, lastSeen: Double, exited: Bool = true) -> ProcessRank {
+        ProcessRank(processID: Int64(id), pid: Int32(id), startTime: start, name: name, average: 0, peak: 0, lastSeen: lastSeen,
+                    exited: exited)
+    }
+
+    /// A day of short runs of one name, evenly spread, as a busy build tool makes them.
+    private static func busyDay(_ n: Int) -> [ProcessRank] {
+        (0..<n).map { i in
+            let s = Double(i) * 86_400 / Double(n)
+            return process(i, "worker", start: s, lastSeen: s + 1)
+        }
+    }
+
+    /// Runs of one lane that overlap or touch share one bar that counts them; a gap or another lane keeps them apart.
+    @Test func overlappingRunsShareOneBar() {
+        let processes = [Self.process(1, "a", start: 100, lastSeen: 500), Self.process(2, "a", start: 400, lastSeen: 900),
+                         Self.process(3, "b", start: 450, lastSeen: 600), Self.process(4, "a", start: 2_000, lastSeen: 2_100),
+                         Self.process(5, "a", start: 2_300, lastSeen: 2_400)]
+        let runs = LaunchHistoryCard.runs(processes, lanes: ["a", "b"], from: 0, to: 10_000, bucket: 300)
+        #expect(runs == [.init(name: "a", start: 100, end: 900, count: 2), .init(name: "b", start: 450, end: 750),
+                         .init(name: "a", start: 2_000, end: 2_600, count: 2)])
+    }
+
+    /// A process that starts after the window (it came in after the load) is a zero-width run at the window's end.
+    @Test func processStartingAfterTheWindowEndsAtIt() {
+        let processes = [Self.process(1, "a", start: 20_000, lastSeen: 20_100, exited: false),
+                         Self.process(2, "b", start: 5_000, lastSeen: 5_100)]
+        let runs = LaunchHistoryCard.runs(processes, lanes: ["a", "b"], from: 0, to: 10_000, bucket: 300)
+        #expect(runs.contains(.init(name: "a", start: 10_000, end: 10_000)))
+        #expect(runs.allSatisfy { $0.start <= $0.end })
+    }
+
+    /// 9,300 short runs over a day at the 24H bucket: at most one bar a bucket, and every run is counted.
+    @Test func busyLaneHasAtMostOneBarABucket() {
+        let runs = LaunchHistoryCard.runs(Self.busyDay(9_300), lanes: ["worker"], from: 0, to: 86_400, bucket: 300)
+        #expect(runs.count <= 86_400 / 300)
+        #expect(runs.reduce(0) { $0 + $1.count } == 9_300)
+    }
+
+    /// A time outside the loaded range (a new model has none) selects a valid span instead of trapping.
+    @Test func selectTimeOutsideLoadedRange() throws {
+        let history = HistoryModel()
+        history.selectTime(around: 1_000_000)
+        let span = try #require(history.span)
+        #expect(span.lowerBound <= span.upperBound)
+    }
+
+    /// After one Show More click the list holds one page; timed as one layout and draw of those rows in a grouped Form.
+    @Test func onePageOfLaunchRows() throws {
+        let launches = (0..<980).map { (i: Int) -> LaunchEvent in
+            LaunchEvent(ts: 86_400 - Double(i) * 60, processID: Int64(i), pid: Int32(i), name: "worker", isQuit: i % 2 == 0)
+        }
+        let page = launches.prefix(LaunchHistoryCard.page)
+        #expect(page.count <= 100)
+        let rows = { (n: Int) in
+            Form { Section("Launch History") { LaunchRows(launches: launches.prefix(n), format: HistoryRange.week.timeFormat) } }
+                .formStyle(.grouped).frame(width: 260, height: 800)
+                .environment(HistoryModel()).environment(Selection())
+        }
+        _ = try layoutTime(rows(10))
+        print("PERF C4 Launch History rows after one click (\(page.count) of \(launches.count)): \(try layoutTime(rows(page.count)))")
+    }
+
+    /// The card with 9,300 short runs in one lane over a day, timed as one layout and draw.
+    @Test func busyLaneCard() throws {
+        let processes = Self.busyDay(9_300)
+        let history = HistoryModel()
+        history.span = 0...86_400
+        let card = { (processes: [ProcessRank]) in
+            Form { LaunchHistoryCard(app: AppKey(key: "/Applications/A1.app", name: "A1"), processes: processes, color: .blue) }
+                .formStyle(.grouped).frame(width: 300, height: 400)
+                .environment(history).environment(Selection())
+        }
+        _ = try layoutTime(card(Array(processes.prefix(10))))
+        let bars = LaunchHistoryCard.runs(processes, lanes: ["worker"], from: 0, to: 86_400, bucket: history.loadedBucket).count
+        print("PERF C5 Launch History card, 9300 runs in \(bars) bars: \(try layoutTime(card(processes)))")
+    }
+}
