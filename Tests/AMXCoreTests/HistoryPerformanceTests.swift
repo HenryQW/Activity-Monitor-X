@@ -46,6 +46,7 @@ private func medianQuery(_ pool: DatabasePool, _ range: HistoryRange, end: Doubl
         let median = try medianQuery(pool, .quarter, end: end)
         // The shared CI runner is slower than a Mac: it measured 0.51 s to 0.60 s for this debug build.
         let budget: Duration = ProcessInfo.processInfo.environment["CI"] == nil ? .milliseconds(500) : .seconds(1)
+        print("quarterQueryUnderBudget median \(median) budget \(budget)")
         #expect(median <= budget)
     }
 
