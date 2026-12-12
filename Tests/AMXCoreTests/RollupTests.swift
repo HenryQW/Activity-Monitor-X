@@ -495,3 +495,28 @@ extension RollupTests {
         #expect(try Self.rows(r) == [1920, 1920, 1, 2])
     }
 }
+
+/// Small steps back inside the hold: each is under the 60 s jitter, but the clock goes below the mark.
+extension RollupTests {
+    @Test func smallBackStepKeepsTheHold() throws {
+        let r = try Self.history()
+        var watch = ClockWatch()
+        let back = b + Self.year - 25
+        try Self.ticks(&watch, r, [(b, 0), (b + Self.year, 5), (back, 10)])
+        try r.run(back)
+        try r.run(back + 23 * 3600)
+        #expect(try Self.rows(r) == [1920, 1920, 1, 2])
+    }
+
+    /// 100 steps of 55 s back: over 1 h in sum, and still far from the true time.
+    @Test func manySmallBackStepsKeepTheHold() throws {
+        let r = try Self.history()
+        var watch = ClockWatch()
+        let steps = (1...100).map { (wall: b + Self.year - 50 * Double($0), elapsed: 5 + 5 * Double($0)) }
+        try Self.ticks(&watch, r, [(b, 0), (b + Self.year, 5)] + steps)
+        let last = steps.last!.wall
+        try r.run(last)
+        try r.run(last + 23 * 3600)
+        #expect(try Self.rows(r) == [1920, 1920, 1, 2])
+    }
+}
