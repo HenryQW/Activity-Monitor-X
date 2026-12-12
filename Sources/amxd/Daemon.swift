@@ -47,6 +47,9 @@ final class Daemon: @unchecked Sendable {
     private var liveTimer: DispatchSourceTimer?
     /// Network rates of the last recording tick; live rows reuse them (nettop emits every 5 s).
     private var latestNet: [ProcessIdentity: (inPerSec: Double, outPerSec: Double)] = [:]
+    private var clockWatch = ClockWatch()
+    /// The zero of the elapsed time that `clockWatch` gets; this clock counts sleep.
+    private let started = ContinuousClock.now
 
     init(dbPath: String, xpc: Bool) throws {
         umask(0o022)
@@ -108,6 +111,11 @@ final class Daemon: @unchecked Sendable {
 
     private func tick() {
         let now = Date().timeIntervalSince1970
+        do {
+            try clockWatch.tick(db: db, wall: now, elapsed: (ContinuousClock.now - started) / .seconds(1))
+        } catch {
+            log.error("clock step not recorded: \(String(describing: error), privacy: .public)")
+        }
         let sampled = processes.sample(gpuNanos: GPUReader.processNanos())
         var samples = sampled.samples
         var sys = system.sample()

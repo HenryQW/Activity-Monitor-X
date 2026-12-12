@@ -46,6 +46,8 @@ public enum GroupStore {
     }
 
     public static func save(_ groups: [ProcessGroup], to url: URL) throws {
+        // An atomic write replaces a symbolic link with a file: write to its target.
+        let url = url.resolvingSymlinksInPath()
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]

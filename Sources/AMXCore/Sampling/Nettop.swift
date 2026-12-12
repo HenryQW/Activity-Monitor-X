@@ -156,7 +156,8 @@ public final class NettopStream: @unchecked Sendable {
     }
 
     /// Bytes per second since the previous block. A pid not alive, or whose identity changed since the
-    /// previous call, gets no rate. No rates when the newest block is over 12 s old (nettop stalled).
+    /// previous call, gets no rate. No rates when the newest block is over 12 s old (nettop stalled), or when the
+    /// blocks' local times are not about 5 s apart (a DST change or a clock step).
     public func rates(alive: [Int32: ProcessIdentity]) -> [Int32: (inPerSec: Double, outPerSec: Double)] {
         lock.lock()
         defer { lock.unlock() }
@@ -167,7 +168,7 @@ public final class NettopStream: @unchecked Sendable {
         // nettop block-buffers its pipe, so several blocks can arrive in one read: receive times are no clock.
         var dt = new.sampled - old.sampled
         if dt < 0 { dt += 86_400 }  // midnight
-        guard dt > 0 else { return [:] }
+        guard (2.5...10).contains(dt) else { return [:] }
         var out: [Int32: (inPerSec: Double, outPerSec: Double)] = [:]
         for (pid, now) in new.counters {
             guard let was = old.counters[pid], let id = alive[pid], before[pid].map({ $0 == id }) ?? true

@@ -17,6 +17,7 @@ let package = Package(
         .executableTarget(name: "amx", dependencies: ["AMXCore"]),
         .executableTarget(name: "ActivityMonitorX", dependencies: ["AMXCore"]),
         .testTarget(name: "AMXCoreTests", dependencies: ["AMXCore"], exclude: ["Fixtures"]),
+        .testTarget(name: "ActivityMonitorXTests", dependencies: ["ActivityMonitorX", "AMXCore"]),
     ],
     swiftLanguageModes: [.v6]
 )

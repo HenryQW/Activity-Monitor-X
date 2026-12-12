@@ -27,6 +27,14 @@ struct TreemapCanvas: View {
         .accessibilityLabel(label)
     }
 
+    /// The deepest cell at the point as an absolute path, read from the current cells so a changed tree cannot retarget the menu.
+    static func menuItem(at point: CGPoint?, in cells: [Treemap.Cell], base: [Int]) -> [Int]? {
+        point.flatMap { cell(at: $0, in: cells) }.map { base + $0.path }
+    }
+
+    /// The deepest cell at the point: children come after their folder.
+    static func cell(at point: CGPoint, in cells: [Treemap.Cell]) -> Treemap.Cell? { cells.last { $0.rect.contains(point) } }
+
     /// Cells come parent first, so a stack of names gives each cell its folders. A folder's largest items come first
     /// among its children (size descending).
     static func kinds(_ cells: [Treemap.Cell], node: DiskTree.Node, baseNames: [String]) -> [FileKind] {
@@ -114,8 +122,8 @@ private struct Hover: View {
     let selected: [Int]?
     let open: ([Int]) -> Void
     private let _location = State<CGPoint?>(initialValue: nil)
-    /// The last item under the pointer, kept after the pointer leaves for the context menu.
-    private let _menuItem = State<[Int]?>(initialValue: nil)
+    /// The last pointer point, kept after the pointer leaves for the context menu.
+    private let _menuPoint = State<CGPoint?>(initialValue: nil)
 
     var body: some View {
         let hovered = _location.wrappedValue.flatMap(cell(at:))
@@ -153,8 +161,7 @@ private struct Hover: View {
             switch phase {
             case .active(let point):
                 _location.wrappedValue = point
-                // Absolute, so a click that changes the focus cannot point the menu at another item.
-                _menuItem.wrappedValue = cell(at: point).map { base + $0.path }
+                _menuPoint.wrappedValue = point
             case .ended:
                 _location.wrappedValue = nil
             }
@@ -166,7 +173,7 @@ private struct Hover: View {
             if !folder.isEmpty { open(base + folder) }
         }
         .contextMenu {
-            if let item = _menuItem.wrappedValue { DiskItemMenu(id: item) }
+            if let item = TreemapCanvas.menuItem(at: _menuPoint.wrappedValue, in: cells, base: base) { DiskItemMenu(id: item) }
         }
     }
 
@@ -185,6 +192,5 @@ private struct Hover: View {
                                                          value: (parent > 0 ? Double(cell.size) / Double(parent) : 0).formatted(.percent.precision(.fractionLength(0))))])])
     }
 
-    /// The deepest cell at the point: children come after their folder.
-    private func cell(at point: CGPoint) -> Treemap.Cell? { cells.last { $0.rect.contains(point) } }
+    private func cell(at point: CGPoint) -> Treemap.Cell? { TreemapCanvas.cell(at: point, in: cells) }
 }
