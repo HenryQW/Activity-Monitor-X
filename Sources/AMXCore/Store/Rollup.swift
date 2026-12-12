@@ -45,17 +45,21 @@ public enum Rollup {
         // Raw rows from 65 s before the oldest unrolled bucket still feed a tier: never delete them.
         let rawBound = try db.read { try min(meta($0, "minute_watermark"), meta($0, "hour_watermark")) } - 65
         do {
-            // Like the prune, at most every 600 s; the size cap still runs every time.
-            let trimmed = try db.read { try meta($0, "trim_at") }
-            if now - trimmed >= 600 || now < trimmed {
-                let windows = [policy.raw, policy.raw, policy.minute, policy.minute, policy.hour, policy.hour, policy.hour]
-                for (tier, window) in zip(tiers + [events], windows) {
-                    let cutoff = tier.isRaw ? min(now - window, rawBound) : now - window
-                    while try db.write({ try deleteOldest($0, tier, before: cutoff) }) == batch {}
+            // A forward step may be a wrong clock: a day without age deletes leaves time to set it back.
+            let stepped = try db.read { try meta($0, "clock_step_at") }
+            if !(0..<86_400).contains(now - stepped) {
+                // Like the prune, at most every 600 s; the size cap still runs every time.
+                let trimmed = try db.read { try meta($0, "trim_at") }
+                if now - trimmed >= 600 || now < trimmed {
+                    let windows = [policy.raw, policy.raw, policy.minute, policy.minute, policy.hour, policy.hour, policy.hour]
+                    for (tier, window) in zip(tiers + [events], windows) {
+                        let cutoff = tier.isRaw ? min(now - window, rawBound) : now - window
+                        while try db.write({ try deleteOldest($0, tier, before: cutoff) }) == batch {}
+                    }
+                    try db.write { try setMeta($0, "trim_at", now) }
                 }
-                try db.write { try setMeta($0, "trim_at", now) }
+                try db.write { try pruneIfDue($0, now: now, cutoff: now - policy.hour) }
             }
-            try db.write { try pruneIfDue($0, now: now, cutoff: now - policy.hour) }
             // Retention frees about as many pages as the next ticks need. Vacuuming those would move the pages the
             // ticks appended into the holes, then append again: keep up to `reusable` free for the inserts.
             try db.write { db in
@@ -71,6 +75,14 @@ public enum Rollup {
             log.error("size cap failed: \(String(describing: error), privacy: .public)")
         }
         if let rollError { throw rollError }
+    }
+
+    /// The wall clock moved over an hour more than a clock that counts sleep: it was set forward, so a sleep is not a step.
+    public static func isForwardStep(wall: Double, elapsed: Double) -> Bool { wall - elapsed > 3600 }
+
+    /// Holds the age deletes of `run` for a day from `now`.
+    public static func markClockStep(db: DatabaseQueue, at now: Double) throws {
+        try db.write { try setMeta($0, "clock_step_at", now) }
     }
 
     /// Free pages kept for reuse: 8 MB, about an hour of inserts.

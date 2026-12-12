@@ -101,12 +101,15 @@ struct DiskRenameSheet: View {
     init(model: DiskMapModel, id: [Int]) {
         self.model = model
         self.id = id
-        _name = State(initialValue: model.tree?[id].name ?? "")
+        _name = State(initialValue: Self.name(model, id) ?? "")
     }
+
+    /// Through the bounds-checked path: the tree can change after the menu chose the id.
+    private static func name(_ model: DiskMapModel, _ id: [Int]) -> String? { model.path(id).map { URL(filePath: $0).lastPathComponent } }
 
     private var valid: Bool {
         let name = _name.wrappedValue
-        return !name.isEmpty && !name.contains("/") && name != model.tree?[id].name
+        return !name.isEmpty && !name.contains("/") && name != Self.name(model, id)
     }
 
     var body: some View {

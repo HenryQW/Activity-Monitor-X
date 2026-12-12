@@ -47,6 +47,8 @@ final class Daemon: @unchecked Sendable {
     private var liveTimer: DispatchSourceTimer?
     /// Network rates of the last recording tick; live rows reuse them (nettop emits every 5 s).
     private var latestNet: [ProcessIdentity: (inPerSec: Double, outPerSec: Double)] = [:]
+    /// The previous tick's wall time and a clock that counts sleep, to find a forward clock step.
+    private var lastClock: (wall: Double, instant: ContinuousClock.Instant)?
 
     init(dbPath: String, xpc: Bool) throws {
         umask(0o022)
@@ -108,6 +110,15 @@ final class Daemon: @unchecked Sendable {
 
     private func tick() {
         let now = Date().timeIntervalSince1970
+        let instant = ContinuousClock.now
+        if let last = lastClock, Rollup.isForwardStep(wall: now - last.wall, elapsed: (instant - last.instant) / .seconds(1)) {
+            do {
+                try Rollup.markClockStep(db: db, at: now)
+            } catch {
+                log.error("clock step not recorded: \(String(describing: error), privacy: .public)")
+            }
+        }
+        lastClock = (now, instant)
         let sampled = processes.sample(gpuNanos: GPUReader.processNanos())
         var samples = sampled.samples
         var sys = system.sample()

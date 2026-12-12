@@ -367,7 +367,7 @@ private struct Rig {
     }
 }
 
-/// A clock set forward (C2): history that age deletes would take, 2 h to 80 days before `b`.
+/// History that age deletes would take, 2 h to 80 days before `b`.
 extension RollupTests {
     private static func history() throws -> Rig {
         let r = try Rig()
