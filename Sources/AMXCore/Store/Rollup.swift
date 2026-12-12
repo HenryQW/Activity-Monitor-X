@@ -46,7 +46,7 @@ public enum Rollup {
         let rawBound = try db.read { try min(meta($0, "minute_watermark"), meta($0, "hour_watermark")) } - 65
         do {
             // A forward step may be a wrong clock: a day without age deletes leaves time to set it back.
-            if try !isHolding(db, now: now) {
+            if try !isHolding(mark: clockStepMark(db), now: now) {
                 // Like the prune, at most every 600 s; the size cap still runs every time.
                 let trimmed = try db.read { try meta($0, "trim_at") }
                 if now - trimmed >= 600 || now < trimmed {
@@ -84,9 +84,9 @@ public enum Rollup {
         try db.write { try setMeta($0, "clock_step_at", now) }
     }
 
-    static func isHolding(_ db: DatabaseQueue, now: Double) throws -> Bool {
-        try (0..<86_400).contains(now - db.read { try meta($0, "clock_step_at") })
-    }
+    static func clockStepMark(_ db: DatabaseQueue) throws -> Double { try db.read { try meta($0, "clock_step_at") } }
+
+    static func isHolding(mark: Double, now: Double) -> Bool { (0..<86_400).contains(now - mark) }
 
     /// Free pages kept for reuse: 8 MB, about an hour of inserts.
     static let reusable = 2048
@@ -249,18 +249,18 @@ public struct ClockWatch: Sendable {
 
     public init() {}
 
-    /// A forward step starts the hold. Inside it, any other step starts it again, unless the clock is back within 1 h
-    /// of the true time: then the hold ends.
+    /// A forward step starts the hold. Inside it, the clock going below the mark starts it again, so a step back of
+    /// any size cannot end it; only a clock back within 1 h of the true time does.
     public mutating func tick(db: DatabaseQueue, wall: Double, elapsed: Double) throws {
         defer { last = (wall, elapsed) }
         guard let last else { return }
-        let holding = try Rollup.isHolding(db, now: last.wall)
+        let mark = try Rollup.clockStepMark(db)
+        let holding = Rollup.isHolding(mark: mark, now: last.wall)
         if !holding { trueOffset = nil }
-        let step = (wall - last.wall) - (elapsed - last.elapsed)
         if let offset = trueOffset, abs(wall - elapsed - offset) <= 3600 {
             trueOffset = nil
             try Rollup.markClockStep(db: db, at: 0)
-        } else if Rollup.isForwardStep(wall: wall - last.wall, elapsed: elapsed - last.elapsed) || (holding && abs(step) > 60) {
+        } else if Rollup.isForwardStep(wall: wall - last.wall, elapsed: elapsed - last.elapsed) || (holding && wall < mark) {
             if !holding { trueOffset = last.wall - last.elapsed }
             try Rollup.markClockStep(db: db, at: wall)
         }
