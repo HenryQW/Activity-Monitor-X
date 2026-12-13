@@ -13,6 +13,7 @@ permissions:
 jobs:
   release:
     runs-on: xcode-27
+    timeout-minutes: 30
     env:
       TAP_TOKEN: ${{ secrets.TAP_TOKEN }}
     steps:
@@ -25,11 +26,8 @@ jobs:
           echo "VERSION=$(cat VERSION)" >> "$GITHUB_ENV"
           test "v$(cat VERSION)" = "$GITHUB_REF_NAME"
 
-      # Xcode has the Swift Testing plugin, so the plain command works here (`make test` is for Command Line Tools).
-      # One test at a time: in parallel on the small runner, the CPU-heavy tests starve the background queues that the
-      # nettop and XPC tests wait for, for over a minute.
       - name: Test
-        run: swift test --no-parallel
+        run: make test
 
       - name: Import the release signing identity
         env:

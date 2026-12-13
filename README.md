@@ -124,7 +124,7 @@ After the script or `make install`, run `make uninstall` in the repository, or t
 | Make a release | Push a tag `v<VERSION>`; `.github/workflows/release.yml` builds and publishes it |
 | Run the docs site | `cd website && pnpm install && pnpm dev` |
 
-The version is in `VERSION`. A release is signed in CI with the release identity from the secrets `RELEASE_CERT_P12` and `RELEASE_CERT_PASSWORD`; the secret `TAP_TOKEN` lets it update the cask in HenryQW/homebrew-tap. The docs site (`website/`) is built by Cloudflare from this repository; the app build (`Sources/`) does not include it.
+The version is in `VERSION` and in `AMX.version` (`Sources/AMXCore/AMXCore.swift`). Before a release tag, change both; a test fails when they differ. A release is signed in CI with the release identity from the secrets `RELEASE_CERT_P12` and `RELEASE_CERT_PASSWORD`; the secret `TAP_TOKEN` lets it update the cask in HenryQW/homebrew-tap. The docs site (`website/`) is built by Cloudflare from this repository; the app build (`Sources/`) does not include it.
 
 ## Third-party code
 

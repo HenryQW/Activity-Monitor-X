@@ -673,3 +673,10 @@ The user was asleep from 02:37. For each decision: the goal, the options, my rec
 - **Options:** A, hold the age deletes for 24 h after a forward step of over 1 h that `amxd` sees (wall time against `ContinuousClock`, which counts sleep); B, clamp `now` in `Rollup.run` to the last tick plus the elapsed time; C, no change.
 - **Call:** A. It needs no trusted time source and leaves the size cap as it is. Inside the hold, a second forward step, or a clock below the time of the step, starts it again (a rule on the clock, not on the step size, so many small steps back cannot end it), unless the clock is back within 1 h of the true time, which ends it. The true time lives in memory only: after an `amxd` restart inside the hold, the hold keeps its end time, and a clock below the step time starts it again, also a clock back at the true time. A clock set back while `amxd` is not running ends the hold at the next start: right when set to the true time, history lost when it is still ahead. B moves every bucket of every tier when the clock is right again.
 - **Cost if wrong:** history stays up to a day longer after a step; only the size cap limits the disk in that time. A clock that is already wrong when `amxd` starts is not covered.
+
+## D98: One serial test command for a Mac, CI and the release run (audit fix)
+
+- **Goal (user):** fewer operations steps that differ between a Mac and CI. `make test` ran the tests in parallel, CI and the release run one at a time (D96).
+- **Options:** A, `make test` runs one test at a time and both workflows call it; B, keep two commands.
+- **Call:** A. The plugin path goes only to a Command Line Tools toolchain, so Xcode on the runner uses its own plugin.
+- **Cost if wrong:** a slower local test run (times in the pull request).

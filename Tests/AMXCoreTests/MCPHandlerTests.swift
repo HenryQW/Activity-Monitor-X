@@ -30,7 +30,7 @@ private func toolResult(_ name: String, _ arguments: String) throws -> (text: St
         let result = try #require(out["result"] as? [String: Any])
         #expect(result["protocolVersion"] as? String == answered)
         #expect((result["capabilities"] as? [String: [String: Bool]]) == ["tools": ["listChanged": false]])
-        // The release version is `VERSION`, the one place it lives.
+        // `AMX.version`, which the server reports, must equal `VERSION`.
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         let version = try String(contentsOf: root.appendingPathComponent("VERSION"), encoding: .utf8)
         #expect((result["serverInfo"] as? [String: String]) == ["name": "amx", "version": version.trimmingCharacters(in: .newlines)])
