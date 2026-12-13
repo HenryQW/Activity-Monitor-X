@@ -20,7 +20,6 @@ jobs:
       - name: Build
         run: swift build --build-tests
 
-      # Xcode has the Swift Testing plugin, so the plain command works here (`make test` is for Command Line Tools).
-      # One test at a time, as in release.yml: in parallel, the CPU-heavy tests starve the nettop and XPC tests.
+      # The same command as on a Mac: one test at a time (see the Makefile).
       - name: Test
-        run: swift test --skip-build --no-parallel
+        run: make test
