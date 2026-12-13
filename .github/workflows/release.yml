@@ -26,7 +26,6 @@ jobs:
           echo "VERSION=$(cat VERSION)" >> "$GITHUB_ENV"
           test "v$(cat VERSION)" = "$GITHUB_REF_NAME"
 
-      # The same command as on a Mac: one test at a time (see the Makefile).
       - name: Test
         run: make test
 

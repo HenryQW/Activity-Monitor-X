@@ -17,8 +17,7 @@ DEV_ID := com.henryqw.activitymonitorx.dev
 build:
 	swift build -c release
 
-# Command Line Tools lacks the Swift Testing plugin path that Xcode (CI) has. One test at a time, as in CI and release:
-# in parallel, the CPU-heavy tests starve the nettop and XPC tests.
+# Command Line Tools lacks the Swift Testing plugin path that Xcode (CI) has. One test at a time (D96, D98).
 TEST_PLUGIN := $(if $(findstring CommandLineTools,$(shell xcode-select -p)),-Xswiftc -plugin-path -Xswiftc /Library/Developer/CommandLineTools/usr/lib/swift/host/plugins/testing)
 
 test:
