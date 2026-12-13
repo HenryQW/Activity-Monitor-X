@@ -7,7 +7,7 @@ A tag starts a release. The GitHub Actions workflow `.github/workflows/release.y
 
 ## Make a release
 
-1. Write the new version in `VERSION`, for example `0.2.0`, and commit it.
+1. Write the new version in `VERSION`, for example `0.2.0`, and in `AMX.version` (`Sources/AMXCore/AMXCore.swift`), then commit both. A test fails when they differ.
 2. Tag the commit with the same version, then push the tag:
 
 ```sh
