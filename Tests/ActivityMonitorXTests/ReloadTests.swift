@@ -104,15 +104,15 @@ import Testing
         #expect(history.ranking.map(\.app.key) == [app.key])
     }
 
+    private func snapshot(_ ts: Double, cpu: Double) -> LiveSnapshot {
+        LiveSnapshot(ts: ts, system: LiveSystem(cpu: 0, memUsed: 0, pressureLevel: 1, thermalState: 0),
+                     processes: [LiveProcess(pid: 100, startTime: 0, name: "a", appKey: app.key, appName: app.name, path: nil, cpu: cpu,
+                                             mem: 0, diskR: 0, diskW: 0, netIn: 0, netOut: 0, gpu: 0, energy: 0)])
+    }
+
     /// Live draws every second snapshot, and the one it does not draw at once still counts in the average and the peak.
     @Test func liveDrawsEveryTwoSeconds() async throws {
-        let selection = Selection()
-        let live = LiveModel(history: history, selection: selection)
-        func snapshot(_ ts: Double, cpu: Double) -> LiveSnapshot {
-            LiveSnapshot(ts: ts, system: LiveSystem(cpu: 0, memUsed: 0, pressureLevel: 1, thermalState: 0),
-                         processes: [LiveProcess(pid: 100, startTime: 1, name: "a", appKey: app.key, appName: app.name, path: nil, cpu: cpu,
-                                                 mem: 0, diskR: 0, diskW: 0, netIn: 0, netOut: 0, gpu: 0, energy: 0)])
-        }
+        let live = LiveModel(history: history, selection: Selection())
         // A little off the second, as the helper's timer is. Every snapshot of 90 % is one that waits for the next draw.
         var draws: [Double] = []
         for (i, ts) in [1000, 1001.05, 1001.95, 1003, 1004.02, 1005].enumerated() {
@@ -131,6 +131,76 @@ import Testing
         window.cancel()
         await window.value
         #expect(live.state == .loading && live.stacked.isEmpty && live.ranking.isEmpty && live.rank(of: app) == nil)
+    }
+
+    /// Live at 50 % CPU, with 50 % recorded for the last 10 min. The helper answers the first poll, two minutes ago, and
+    /// holds its reply to the next one until `reply` is called.
+    @MainActor private final class LateReply {
+        let live: LiveModel
+        private(set) var polls = 0
+        private var held: CheckedContinuation<LiveSnapshot?, Never>?
+        var isHeld: Bool { held != nil }
+
+        init(_ test: ReloadTests) throws {
+            live = LiveModel(history: test.history, selection: Selection())
+            let now = Date().timeIntervalSince1970
+            try test.writer.write { db in
+                for i in 0..<120 {
+                    try db.execute(sql: "INSERT INTO process_samples(process_id, ts, cpu) VALUES (1, ?, 50)", arguments: [now - Double(i) * 5])
+                }
+            }
+            test.history.range = .live
+            live.windowShown = { true }
+            live.fetch = { [unowned self, unowned test] in
+                polls += 1
+                if polls == 1 { return test.snapshot(now - 122, cpu: 50) }
+                return await withCheckedContinuation { held = $0 }
+            }
+        }
+
+        func reply(_ snapshot: LiveSnapshot) {
+            held?.resume(returning: snapshot)
+            held = nil
+        }
+    }
+
+    /// The next visit starts two minutes later: its average has no gap from the visit before.
+    private func expectFreshVisit(_ live: LiveModel) async throws {
+        history.range = .live
+        await live.take(snapshot(Date().timeIntervalSince1970, cpu: 50))
+        let rank = try #require(live.rank(of: app))
+        #expect(abs(rank.average - 50) < 1)
+    }
+
+    /// Live is paused while a poll waits: the new `run()` clears the data, then the old one's reply lands.
+    @Test func lateReplyToAPausedRunIsDropped() async throws {
+        let late = try LateReply(self), live = late.live
+        let run = Task { await live.run() }
+        try await wait("the second poll waits") { late.isHeld }
+        history.range = .day
+        run.cancel()
+        await live.run()
+        late.reply(snapshot(Date().timeIntervalSince1970 - 121, cpu: 50))
+        await run.value
+        #expect(live.state == .loading)
+        try await expectFreshVisit(live)
+    }
+
+    /// The refresh after a Quit waits while Live is paused, or while the window closes (the range stays Live).
+    @Test(arguments: [false, true]) func lateReplyToARefreshIsDropped(windowCloses: Bool) async throws {
+        let late = try LateReply(self), live = late.live
+        let run = Task { await live.run() }
+        try await wait("Live draws") { live.state == .ready }
+        let refresh = Task { await live.refresh() }
+        try await wait("the refresh waits") { late.isHeld }
+        if !windowCloses { history.range = .day }
+        run.cancel()
+        await run.value
+        if !windowCloses { await live.run() }
+        late.reply(snapshot(Date().timeIntervalSince1970 - 121, cpu: 50))
+        await refresh.value
+        #expect(live.state == .loading)
+        try await expectFreshVisit(live)
     }
 
     private var isEmpty: Bool {

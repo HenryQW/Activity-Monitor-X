@@ -32,13 +32,18 @@ final class LiveModel {
     private var rankedAt = -Double.infinity
     private var generation = 0
     private var failures = 0
-    /// Counts the runs of `run()`; the last one owns the data.
-    @ObservationIgnored private var visit = 0
+    /// The `run()` that owns the data; nil when Live is paused or the window is closed. A reply belongs to the visit that
+    /// asked for it: one that lands later would leave a gap in the next visit's data.
+    @ObservationIgnored private var visit: UUID?
+    /// Internal so a test can hold a reply, and poll without a window.
+    @ObservationIgnored var fetch: @MainActor () async throws -> LiveSnapshot?
+    @ObservationIgnored var windowShown: @MainActor () -> Bool = { MainWindowRef.windowShown }
 
     init(history: HistoryModel, selection: Selection, client: DaemonClient = DaemonClient()) {
         self.history = history
         self.selection = selection
         self.client = client
+        fetch = { try await client.live() }
     }
 
     /// Seconds between two draws. The fetches stay at 1 s: the helper keeps only its latest snapshot, which covers 1 s, and
@@ -49,11 +54,11 @@ final class LiveModel {
     /// shows app data or Energy's app inspector (a System screen reads its own data and must not wake amxd every second). Each
     /// visit to Live, and each return to the screen, starts afresh, so the backfill covers the time away.
     func run() async {
-        visit += 1
-        let visit = visit
+        let visit = UUID()
+        self.visit = visit
         while history.range == .live && !Task.isCancelled {
             let appData = !selection.isSystem || selection.sidebar == .energy && selection.inspectorShown && selection.app != nil
-            let polling = appData && MainWindowRef.windowShown
+            let polling = appData && windowShown()
             if polling {
                 await poll()
             } else if live.latest != nil || live.metric != history.metric || state != .loading || lostAt != nil {
@@ -66,11 +71,13 @@ final class LiveModel {
         // A later visit starts from its own data, not this visit's. A visit that started while this one finished its last
         // poll owns the data now.
         guard visit == self.visit else { return }
+        self.visit = nil
         live = LiveTracks(metric: history.metric)
         (state, lostAt) = (.loading, nil)
+        // A build in flight does not land either.
+        (generation, rankedAt) = (generation + 1, -.infinity)
         // Still Live: the window closed, and nothing fades from what was drawn.
         guard history.range == .live else { return }
-        (generation, rankedAt) = (generation + 1, -.infinity)
         (tracks, hidden, otherCache) = ([], [], nil)
         (stacked, ranking, sparklines) = ([], [], [:])
     }
@@ -101,12 +108,14 @@ final class LiveModel {
     func refresh() async { await poll(drawNow: true) }
 
     private func poll(drawNow: Bool = false) async {
+        guard let visit else { return }
         do {
-            guard let snapshot = try await client.live() else { return }
+            guard let snapshot = try await fetch(), visit == self.visit else { return }
             Self.log.debug("live poll: \(snapshot.processes.count) processes")
             (failures, lostAt) = (0, nil)
             await take(snapshot, drawNow: drawNow)
         } catch {
+            guard visit == self.visit else { return }
             // One missed poll keeps the last data; a lasting outage says so over the last data, or shows the error without it.
             failures += 1
             if failures == 3 { Self.log.error("live poll: \(error.localizedDescription, privacy: .public)") }
@@ -122,11 +131,12 @@ final class LiveModel {
             if drawNow { await rebuild() }
             return
         }
-        let first = live.latest == nil
+        let (visit, first) = (visit, live.latest == nil)
         if first { live = LiveTracks(metric: history.metric) }
         live.append(snapshot)
         live.trim(before: snapshot.ts + 1 - 300)
         if first { await loadBackfill() }
+        guard visit == self.visit else { return }
         // Half a second less than the step: the snapshots come a little off the second.
         guard drawNow || state != .ready || snapshot.ts + 1 - end >= Self.step - 0.5 else { return }
         await rebuild()
