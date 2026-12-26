@@ -183,7 +183,7 @@ public enum AppSeries {
         let starts = Array(stride(from: from, to: to, by: bucket))
         var slot: [AppKey: Int] = [:]
         var rows: [[Double]] = [], ranks: [[ProcessRank]] = []
-        // One process's buckets, cleared after each: a row per process is gigabytes with a day's processes.
+        // One process's buckets, cleared after each: a row per process is about 1 GB with a day's processes.
         var row = Array(repeating: 0.0, count: starts.count)
         for track in tracks {
             var lo = starts.count, hi = 0

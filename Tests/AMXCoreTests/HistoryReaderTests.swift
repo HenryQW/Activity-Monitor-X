@@ -32,7 +32,7 @@ private struct Rig {
                 """, arguments: [pid, bucket, cpu, cpu, mem, memMax])
         }
     }
-    /// 60 processes of 8 apps, every third a system executable, with random hour rows and gaps over 9 days.
+    /// 60 processes of 8 apps, every third a system executable, with random hour rows and gaps across 9 days.
     func randomHours() throws {
         var seed: UInt64 = 42
         func rnd() -> Double {

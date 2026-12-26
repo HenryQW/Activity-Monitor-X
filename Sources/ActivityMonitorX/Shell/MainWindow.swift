@@ -191,7 +191,6 @@ struct MainWindow: View {
         .alert("Cannot Delete Group",
                isPresented: Binding(get: { _deleteError.wrappedValue != nil }, set: { if !$0 { _deleteError.wrappedValue = nil } }),
                presenting: _deleteError.wrappedValue) { _ in } message: { Text($0) }
-        // Where nothing reads the loaded history, it does not reload.
         .onChange(of: readsHistory, initial: true) { _, reads in history.paused = !reads }
         .onChange(of: appSelection.sidebar) { old, item in
             if case .pinned(let app) = item { appSelection.app = app }

@@ -48,7 +48,6 @@ final class ProcessFacts: Hashable, Sendable {
         (a.name, a.app, a.path, a.bundleID, a.teamID, a.uid) == (b.name, b.app, b.path, b.bundleID, b.teamID, b.uid)
     }
 
-    /// The name and path tell nearly all facts apart.
     func hash(into hasher: inout Hasher) {
         hasher.combine(name)
         hasher.combine(path)

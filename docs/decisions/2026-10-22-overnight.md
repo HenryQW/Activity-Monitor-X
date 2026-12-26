@@ -680,3 +680,11 @@ The user was asleep from 02:37. For each decision: the goal, the options, my rec
 - **Options:** A, `make test` runs one test at a time and both workflows call it; B, keep two commands.
 - **Call:** A. The plugin path goes only to a Command Line Tools toolchain, so Xcode on the runner uses its own plugin.
 - **Cost if wrong:** a slower local test run (times in the pull request).
+
+## D99: A history read keeps only what a screen shows (user goal)
+
+- **Goal (user):** "AMX uses too much RAM and CPU, how can we reduce it?" A day of history here has 337,000 processes with about 1,000 distinct executable paths.
+- **Options:** A, read the slices once and add them to per-app sums where no screen shows the processes (the range before, the 7 days before, the Calendar's cells); keep tracks for the range itself, and let equal processes share one name, app and path; B, sums in SQL; C, fewer reloads.
+- **Call:** A. It changes no figure and no schema. B writes the slice rules (hold times, the last minute of a process, gaps) a second time in SQL. C makes the figures older, so it stays the user's choice.
+- **Also:** nothing reloads on Alerts and on Disk's Space while the inspector is hidden, as on Hardware and Calendar, because nothing there reads the loaded history.
+- **Cost if wrong:** `HistoryReader.stream` and its three callers; no stored data changes.

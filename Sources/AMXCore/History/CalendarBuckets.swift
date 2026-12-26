@@ -21,7 +21,7 @@ public struct CalendarBucket: Sendable, Equatable {
     /// Adds up slices in any order, so a stream needs no tracks.
     struct Builder {
         let bounds: [Double]
-        /// Each app's index in `sums`: a key lookup per process, not per slice and bucket.
+        /// Each app's key in `sums[j]`: an `AppKey` lookup per process, not per slice and bucket.
         var slot: [AppKey: Int] = [:]
         /// The value x seconds of each app with data, by bucket.
         var sums: [[Int: Double]]
@@ -38,7 +38,6 @@ public struct CalendarBucket: Sendable, Equatable {
         }
 
         mutating func add(_ slice: Slice, to app: Int) {
-            // Finds the last bucket that starts at or before the slice.
             var j = 0, end = sums.count
             while j + 1 < end {
                 let middle = (j + end) / 2

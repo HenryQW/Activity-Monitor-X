@@ -82,8 +82,8 @@ public struct UsualProfile: Sendable {
 
 extension HistoryReader {
     /// What a range is compared with, from one read that stores no track or slice: each app's average over the recorded
-    /// part of [from, to), as `AppSeries.ranking` gives it without the quiet processes (0 for an app with only those; nil
-    /// when no process has data, in the scope or not), and, with `usual`, the profile of the apps in the scope.
+    /// part of [from, to), as `AppSeries.ranking` gives it (with `hideQuiet`, without the quiet processes: 0 for an app with
+    /// only those; nil when no process has data, in the scope or not), and, with `usual`, the profile of the apps in scope.
     public func past(source: HistorySource, from: Double, to: Double, metric: Metric, scope: ProcessGroup?, hideQuiet: Bool,
                      usual: Bool) throws -> (averages: [AppKey: Double]?, profile: UsualProfile) {
         struct Process {
