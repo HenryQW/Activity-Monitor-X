@@ -12,18 +12,40 @@ public struct UsualProfile: Sendable {
     private let sums: [AppKey: [Double]]
 
     public init(_ tracks: [ProcessTrack], calendar: Calendar = .current) {
-        let first = tracks.compactMap { $0.slices.first?.start }.min() ?? 0
-        let last = tracks.compactMap { $0.slices.last?.end }.max() ?? 0
-        var seconds = Array(repeating: 0.0, count: 24), sums: [AppKey: [Double]] = [:]
-        Self.hours(from: first, to: last, calendar: calendar) { seconds[$0] += $1 }
+        var builder = Builder(calendar: calendar)
         for track in tracks {
-            var row = sums[track.app] ?? Array(repeating: 0, count: 24)
-            for slice in track.slices {
-                Self.hours(from: slice.start, to: slice.end, calendar: calendar) { row[$0] += slice.value * $1 }
-            }
-            sums[track.app] = row
+            let row = builder.row(of: track.app)
+            for slice in track.slices { builder.add(slice, to: row) }
         }
-        (days, self.calendar, self.seconds, self.sums) = ((last - first) / 86_400, calendar, seconds, sums)
+        self.init(builder)
+    }
+
+    init(_ builder: Builder) {
+        var seconds = Array(repeating: 0.0, count: 24)
+        Self.hours(from: builder.first, to: builder.last, calendar: builder.calendar) { seconds[$0] += $1 }
+        (days, calendar) = (max(builder.last - builder.first, 0) / 86_400, builder.calendar)
+        (self.seconds, sums) = (seconds, builder.slot.mapValues { builder.rows[$0] })
+    }
+
+    /// Adds up slices in any order, so a stream needs no tracks.
+    struct Builder {
+        let calendar: Calendar
+        var first = Double.infinity, last = -Double.infinity
+        /// Each app's index in `rows`: a key lookup per process, not per slice.
+        var slot: [AppKey: Int] = [:]
+        var rows: [[Double]] = []
+
+        mutating func row(of app: AppKey) -> Int {
+            if let row = slot[app] { return row }
+            slot[app] = rows.count
+            rows.append(Array(repeating: 0, count: 24))
+            return rows.count - 1
+        }
+
+        mutating func add(_ slice: Slice, to row: Int) {
+            (first, last) = (min(first, slice.start), max(last, slice.end))
+            UsualProfile.hours(from: slice.start, to: slice.end, calendar: calendar) { rows[row][$0] += slice.value * $1 }
+        }
     }
 
     /// The app's usual mean at the hours of day of [from, to), each hour weighted by its time there; nil with under
@@ -58,6 +80,39 @@ public struct UsualProfile: Sendable {
     }
 }
 
+extension HistoryReader {
+    /// What a range is compared with, from one read that stores no track or slice: each app's average over the recorded
+    /// part of [from, to), as `AppSeries.ranking` gives it (with `hideQuiet`, without the quiet processes: 0 for an app with
+    /// only those; nil when no process has data, in the scope or not), and, with `usual`, the profile of the apps in scope.
+    public func past(source: HistorySource, from: Double, to: Double, metric: Metric, scope: ProcessGroup?, hideQuiet: Bool,
+                     usual: Bool) throws -> (averages: [AppKey: Double]?, profile: UsualProfile) {
+        struct Process {
+            let app: Int, isSystem: Bool
+            var sum = 0.0
+        }
+        var processes: [Process] = [], builder = UsualProfile.Builder(calendar: .current)
+        let start = try stream(source: source, from: from, to: to, metric: metric, process: { track in
+            if let scope, !GroupMatcher.matches(track.candidate, scope.rule) { return nil }
+            processes.append(Process(app: builder.row(of: track.app), isSystem: QuietFilter.isSystem(path: track.path)))
+            return processes.count - 1
+        }, slice: { i, slice in
+            processes[i].sum += slice.value * (slice.end - slice.start)
+            if usual { builder.add(slice, to: processes[i].app) }
+        })
+        // The recorded part starts at the earliest slice, known only after the read, so quiet is judged here.
+        let averages = start.map { start in
+            var averages = Array(repeating: 0.0, count: builder.rows.count)
+            for process in processes {
+                let average = process.sum / (to - start)
+                if hideQuiet, process.isSystem, average < QuietFilter.threshold(metric) { continue }
+                averages[process.app] += average
+            }
+            return builder.slot.mapValues { averages[$0] }
+        }
+        return (averages, UsualProfile(builder))
+    }
+}
+
 /// An app's average in a range against the range of the same length before it.
 public struct AppChange: Sendable, Identifiable {
     public var id: String { app.key }
@@ -68,10 +123,10 @@ public struct AppChange: Sendable, Identifiable {
 
     /// The `count` apps whose average rose most, and the `count` whose average fell most; an app absent from one
     /// window counts 0 there.
-    public static func biggest(_ current: [AppRank], previous: [AppRank], count: Int = 3) -> (up: [AppChange], down: [AppChange]) {
+    public static func biggest(_ current: [AppRank], previous: [AppKey: Double], count: Int = 3) -> (up: [AppChange], down: [AppChange]) {
         var pairs: [AppKey: (now: Double, before: Double)] = [:]
         for rank in current { pairs[rank.app, default: (0, 0)].now = rank.average }
-        for rank in previous { pairs[rank.app, default: (0, 0)].before = rank.average }
+        for (app, average) in previous { pairs[app, default: (0, 0)].before = average }
         let all = pairs.map { AppChange(app: $0.key, now: $0.value.now, before: $0.value.before) }
             .sorted { ($1.delta, $0.app.key) < ($0.delta, $1.app.key) }
         return (Array(all.filter { $0.delta > 0 }.prefix(count)), Array(all.filter { $0.delta < 0 }.reversed().prefix(count)))

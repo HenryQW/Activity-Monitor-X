@@ -34,9 +34,8 @@ struct CalendarFilter: Equatable, Sendable {
     /// No search and no group: the cells show the whole Mac.
     var everyApp: Bool { query.isEmpty && group == nil }
 
-    func keeps(_ tracks: [ProcessTrack]) -> [ProcessTrack] {
-        let found = query.isEmpty ? tracks : tracks.filter { AppSearch.matches($0.app, query) }
-        return group.map { GroupScores.members(found, of: $0) } ?? found
+    func keeps(_ track: ProcessTrack) -> Bool {
+        (query.isEmpty || AppSearch.matches(track.app, query)) && (group.map { GroupMatcher.matches(track.candidate, $0.rule) } ?? true)
     }
 }
 
@@ -252,17 +251,16 @@ final class CalendarModel {
                 let reader = HistoryReader(pool: pool)
                 var bucket = period.bucket(of: interval, now: now)
                 var bounds = CalendarPeriod.bounds(interval, bucket: bucket, now: now)
-                var tracks = try reader.tracks(source: CalendarPeriod.source(bucket: bucket), from: bounds[0], to: bounds[bounds.count - 1],
-                                               metric: metric)
+                var read = try reader.calendarBuckets(metric: metric, everyApp: filter.everyApp, source: CalendarPeriod.source(bucket: bucket),
+                                                      bounds: bounds, bucket: bucket, keeps: filter.keeps)
                 // The size cap can delete minute rows before their retention ends: the hour tier then serves the period.
-                if bucket < 3600, tracks.isEmpty {
+                if bucket < 3600, !read.recorded {
                     bucket = 3600
                     bounds = CalendarPeriod.bounds(interval, bucket: bucket, now: now)
-                    tracks = try reader.tracks(source: .hour, from: bounds[0], to: bounds[bounds.count - 1], metric: metric)
+                    read = try reader.calendarBuckets(metric: metric, everyApp: filter.everyApp, source: .hour, bounds: bounds, bucket: bucket,
+                                                      keeps: filter.keeps)
                 }
-                let buckets = try reader.calendarBuckets(filter.keeps(tracks), metric: metric, everyApp: filter.everyApp,
-                                                         source: CalendarPeriod.source(bucket: bucket), bounds: bounds, bucket: bucket)
-                let grid = period.grid(interval, buckets: buckets, bucket: bucket, calendar: calendar)
+                let grid = period.grid(interval, buckets: read.buckets, bucket: bucket, calendar: calendar)
                 let status = try reader.calendarStatus(metric: metric, rules: rules, source: CalendarPeriod.source(bucket: bucket),
                                                        from: bounds[0], to: bounds[bounds.count - 1], bucket: bucket)
                 let events = try reader.events(from: bounds[0], to: bounds[bounds.count - 1]).filter { $0.rule != nil }
@@ -292,10 +290,9 @@ final class CalendarModel {
             let start = ((now - RetentionPolicy().hour) / 3600).rounded(.up) * 3600
             let bounds = Array(stride(from: start, through: now, by: 3600))
             let reader = HistoryReader(pool: pool)
-            guard bounds.count > 1, let tracks = try? reader.tracks(source: .hour, from: start, to: now, metric: metric),
-                  let buckets = try? reader.calendarBuckets(filter.keeps(tracks), metric: metric, everyApp: filter.everyApp, source: .hour,
-                                                            bounds: bounds, bucket: 3600) else { return nil }
-            let totals = buckets.map(\.total)
+            guard bounds.count > 1, let read = try? reader.calendarBuckets(metric: metric, everyApp: filter.everyApp, source: .hour, bounds: bounds,
+                                                                           bucket: 3600, keeps: filter.keeps) else { return nil }
+            let totals = read.buckets.map(\.total)
             return CalendarUsual(totals: totals, start: start, calendar: calendar)
         }.value
         // A read for another metric or filter started since: its answer owns `usual`.
@@ -314,7 +311,7 @@ final class CalendarModel {
             return tracks.map { tracks in
                 // Recorded time only, as Apps ranks: a period's hours before recording began are not idle time.
                 let from = AppSeries.recordedStart(tracks, from: start)
-                return AppSeries.ranking(filter.keeps(tracks), from: from, to: end, bucket: end - from)
+                return AppSeries.ranking(tracks.filter(filter.keeps), from: from, to: end, bucket: end - from)
             }
         }.value
     }
@@ -328,7 +325,7 @@ final class CalendarModel {
             guard let tracks = try? reader.tracks(source: .hour, from: before.start, to: min(end, now), metric: metric) else {
                 return nil
             }
-            let kept = filter.keeps(tracks)
+            let kept = tracks.filter(filter.keeps)
             func stats(_ from: Double, _ to: Double) throws -> SpanStats {
                 let bounds = CalendarPeriod.bounds(DateInterval(start: Date(timeIntervalSince1970: from), end: Date(timeIntervalSince1970: to)), bucket: 3600, now: now)
                 let hours = try reader.calendarBuckets(kept, metric: metric, everyApp: filter.everyApp, source: .hour, bounds: bounds,
@@ -341,7 +338,8 @@ final class CalendarModel {
                 let first = AppSeries.recordedStart(kept, from: from), last = min(to, now)
                 return last > first ? AppSeries.ranking(kept, from: first, to: last, bucket: last - first) : []
             }
-            let change = AppChange.biggest(ranking(start, end), previous: ranking(before.start, before.end))
+            let previous = Dictionary(uniqueKeysWithValues: ranking(before.start, before.end).map { ($0.app, $0.average) })
+            let change = AppChange.biggest(ranking(start, end), previous: previous)
             guard let now = try? stats(start, end), let then = try? stats(before.start, before.end) else { return nil }
             return CalendarComparison(before: before, now: now, then: then, change: change)
         }.value

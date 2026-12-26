@@ -1,3 +1,4 @@
+import Foundation
 import Testing
 @testable import AMXCore
 
@@ -159,6 +160,22 @@ private func randomTracks() -> [ProcessTrack] {
     #expect(ranks.allSatisfy { $0.peak >= $0.average })
     // A process never peaks above its app.
     #expect(ranks.allSatisfy { app in app.processes.allSatisfy { $0.peak <= app.peak } })
+    // A process with no time in the window gets no row.
+    #expect(AppSeries.ranking(t, from: 10, to: 20, bucket: 5).first?.processes.map(\.name) == ["a2"])
+}
+
+/// A row of all buckets per process would take 1 GB here.
+@Test func rankingMemoryDoesNotGrowWithProcessesTimesBuckets() {
+    func peakMemory() -> Int {
+        var usage = rusage()
+        getrusage(RUSAGE_SELF, &usage)
+        return usage.ru_maxrss
+    }
+    let t = (0..<10_000).map { track(Int64($0), "A", [(Double($0), Double($0) + 1, 1)]) }
+    let before = peakMemory()
+    let rank = AppSeries.ranking(t, from: 0, to: 12_500, bucket: 1).first
+    #expect(rank?.processes.count == 10_000 && rank?.peak == 1)
+    #expect(peakMemory() - before < 200_000_000)
 }
 
 @Test func colorIndexIsStable() {

@@ -167,8 +167,8 @@ final class HistoryModel {
     private var requestedAt = 0.0
     private var spanGeneration = 0
     private var loading: Task<Void, Never>?
-    /// True on screens that read none of the loaded history (Hardware, Calendar): the interval reload waits. Leaving such a
-    /// screen reloads at once when the data is older than the range's reload interval.
+    /// True while nothing on the screen reads the loaded history (`MainWindow.readsHistory`): the interval reload waits.
+    /// When something reads it again, it reloads at once if the data is older than the range's reload interval.
     @ObservationIgnored var paused = false {
         didSet { if !paused, oldValue, isStale { reload() } }
     }
@@ -230,17 +230,15 @@ final class HistoryModel {
                     if let kept {
                         baseline = kept
                     } else {
-                        // The range before, of the same length, ranked as this one is.
-                        let earlier = try reader.tracks(source: range.source, from: 2 * begin - until, to: begin, metric: metric)
-                        let earlierTracks = scope.map { GroupScores.members(earlier, of: $0) } ?? earlier
-                        let earlierFrom = AppSeries.recordedStart(earlier, from: 2 * begin - until)
-                        let previous = AppSeries.ranking(earlierTracks, from: earlierFrom, to: begin, bucket: range.chartBucket,
-                            excluding: hideQuiet ? QuietFilter.hidden(earlierTracks, metric: metric, from: earlierFrom, to: begin) : [])
-                        // At 7D the range before is the same read.
-                        let week = range.source == .hour && until - begin == 7 * 86_400 ? earlier
-                            : try reader.tracks(source: .hour, from: begin - 7 * 86_400, to: begin, metric: metric)
-                        baseline = Baseline(key: key, at: now, previous: earlier.isEmpty ? nil : previous,
-                                            profile: UsualProfile(scope.map { GroupScores.members(week, of: $0) } ?? week))
+                        // At 7D the range before is the same read as the 7 days before.
+                        let isWeek = range.source == .hour && until - begin == 7 * 86_400
+                        // The range before, of the same length, averaged as this one is.
+                        let earlier = try reader.past(source: range.source, from: 2 * begin - until, to: begin, metric: metric,
+                                                      scope: scope, hideQuiet: hideQuiet, usual: isWeek)
+                        let week = isWeek ? earlier
+                            : try reader.past(source: .hour, from: begin - 7 * 86_400, to: begin, metric: metric,
+                                              scope: scope, hideQuiet: hideQuiet, usual: true)
+                        baseline = Baseline(key: key, at: now, previous: earlier.averages, profile: week.profile)
                     }
                     return Loaded(tracks: tracks, hidden: hidden, recorded: !all.isEmpty, start: from,
                            stacked: AppSeries.stacked(tracks, from: from, to: until, bucket: range.chartBucket, always: always, otherOnly: hidden),
@@ -402,8 +400,8 @@ final class HistoryModel {
         /// Range, custom window, metric, scope and quiet filter it was read for.
         let key: (HistoryRange, ClosedRange<Double>?, Metric, ProcessGroup?, Bool)
         let at: Double
-        /// The range before, ranked; nil when it has no data.
-        let previous: [AppRank]?
+        /// Each app's average in the range before; nil when it has no data.
+        let previous: [AppKey: Double]?
         /// Each app by hour of day in the 7 days before the range, for `usual(of:)`.
         let profile: UsualProfile
     }

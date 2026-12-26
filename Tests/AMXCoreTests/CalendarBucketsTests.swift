@@ -21,6 +21,9 @@ import Testing
         #expect(buckets[0].total == 20 && buckets[0].apps[AppKey(key: "b", name: "b")] == 10)
         #expect(buckets[1].total == 20 && buckets[1].apps.count == 1)
         #expect(buckets[2].total == nil && buckets[3].total == nil)
+        // Slices outside the bounds count nothing: a comparison reads two spans at once.
+        let two = [track("a", [(0, 3600, 10), (3600, 7200, 30), (7200, 10_800, 50)])]
+        #expect(CalendarBucket.read(two, bounds: [3600, 7200]).map(\.total) == [30])
     }
 
     @Test func statusFollowsTheRulesForCPUAndPressureForMemory() throws {

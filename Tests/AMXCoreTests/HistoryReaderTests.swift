@@ -32,6 +32,30 @@ private struct Rig {
                 """, arguments: [pid, bucket, cpu, cpu, mem, memMax])
         }
     }
+    /// 60 processes of 8 apps, every third a system executable, with random hour rows and gaps across 9 days.
+    func randomHours() throws {
+        var seed: UInt64 = 42
+        func rnd() -> Double {
+            seed = seed &* 6364136223846793005 &+ 1442695040888963407
+            return Double(seed >> 11) / Double(1 << 53)
+        }
+        try db.write { db in
+            for id in 2...61 {
+                let first = rnd() * 6 * 86_400, last = first + rnd() * 3 * 86_400
+                let path = id % 3 == 0 ? "/usr/bin/p" : "/opt/p"
+                try db.execute(sql: """
+                    INSERT INTO processes(id, pid, start_time, name, path, app_path, app_name, translated, first_seen, last_seen)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?)
+                    """, arguments: [id, id, first, "p\(id % 10)", path, "/A\(id % 8).app", "A\(id % 8)", first, last])
+                var t = (first / 3600).rounded(.down) * 3600
+                while t < last {
+                    try db.execute(sql: "INSERT INTO process_hour(process_id, bucket, samples, cpu_avg) VALUES (?, ?, 1, ?)",
+                                   arguments: [id, t, rnd() * 20])
+                    t += 3600 * (1 + (rnd() * 30).rounded(.down))
+                }
+            }
+        }
+    }
     func tier(_ table: String, _ bucket: Double, diskR: Double, diskW: Double) throws {
         try db.write {
             try $0.execute(sql: """
@@ -68,6 +92,22 @@ private let testDevice = Device(cores: 10, memory: 17_179_869_184)
         #expect(t.uid == 0)
     }
 
+    @Test func processesWithEqualFactsShareThem() throws {
+        let r = try Rig(lastSeen: 59, bundleId: "com.x")
+        try r.db.write { db in
+            for (pid, name) in [(2, "p"), (3, "q")] {
+                try db.execute(sql: """
+                    INSERT INTO processes(pid, start_time, name, bundle_id, uid, translated, first_seen, last_seen)
+                    VALUES (?, 0, ?, 'com.x', 0, 0, 0, 59)
+                    """, arguments: [pid, name])
+            }
+            try db.execute(sql: "INSERT INTO process_samples(ts, process_id, cpu) SELECT 0, id, 1 FROM processes")
+        }
+        let t = try r.tracks(.hour, .cpu, end: 60).sorted { $0.pid < $1.pid }
+        #expect(t.map(\.name) == ["p", "p", "q"])
+        #expect(t[0].facts === t[1].facts)
+    }
+
     @Test func emptyDatabaseGivesNoTracks() throws {
         let r = try Rig(lastSeen: 0)
         #expect(try r.tracks(.day, .cpu, end: 86_400).isEmpty)
@@ -86,6 +126,67 @@ private let testDevice = Device(cores: 10, memory: 17_179_869_184)
         #expect(try totals([0, 3600, 7200, 10_800, 14_400]) == [10, 10, 30, nil])
         // Half of the interval has data, and a gap counts as 0; an interval of no width has none.
         #expect(try totals([9000, 12_600, 12_600]) == [15, nil])
+    }
+
+    /// The range before and the usual profile, which keep no tracks, against the same from tracks: for every app, and for
+    /// a group whose first record is later than the Mac's.
+    @Test func pastMatchesTracks() throws {
+        let r = try Rig(lastSeen: 0)
+        try r.randomHours()
+        let reader = HistoryReader(pool: r.pool)
+        let to = 8 * 86_400.0
+        let all = try reader.tracks(source: .hour, from: 0, to: to, metric: .cpu)
+        let from = AppSeries.recordedStart(all, from: 0)
+        let group = ProcessGroup(name: "g", rule: .condition(GroupCondition(field: .name, op: .equals, value: "p1")))
+        let cases: [(scope: ProcessGroup?, hideQuiet: Bool)] = [(nil, true), (nil, false), (group, false)]
+        for (scope, hideQuiet) in cases {
+            let tracks = scope.map { GroupScores.members(all, of: $0) } ?? all
+            #expect((AppSeries.recordedStart(tracks, from: 0) > from) == (scope != nil))
+            let hidden = hideQuiet ? QuietFilter.hidden(tracks, metric: .cpu, from: from, to: to) : []
+            #expect(hidden.isEmpty != hideQuiet)
+            let ranks = AppSeries.ranking(tracks, from: from, to: to, bucket: 3600, excluding: hidden)
+            let usual = UsualProfile(tracks)
+            let past = try reader.past(source: .hour, from: 0, to: to, metric: .cpu, scope: scope, hideQuiet: hideQuiet, usual: true)
+            let averages = try #require(past.averages)
+            #expect(!ranks.isEmpty && past.profile.days == usual.days)
+            #expect(abs(averages.values.reduce(0, +) - ranks.reduce(0) { $0 + $1.average }) < 1e-9)
+            for rank in ranks {
+                #expect(abs(averages[rank.app, default: 0] - rank.average) < 1e-9)
+                let expected = try #require(usual.usual(of: rank.app, from: to, to: to + 86_400))
+                let streamed = try #require(past.profile.usual(of: rank.app, from: to, to: to + 86_400))
+                #expect(abs(streamed - expected) < 1e-9)
+            }
+        }
+        let none = try reader.past(source: .hour, from: 90 * 86_400, to: 97 * 86_400, metric: .cpu, scope: nil, hideQuiet: true, usual: true)
+        #expect(none.averages == nil && none.profile.days == 0)
+    }
+
+    /// The Calendar's read, which keeps no tracks, against the buckets of tracks: for every app and for a filter.
+    @Test func streamedCalendarBucketsMatchTracks() throws {
+        let r = try Rig(lastSeen: 0)
+        try r.randomHours()
+        let reader = HistoryReader(pool: r.pool)
+        let bounds = Array(stride(from: 0.0, through: 8 * 86_400, by: 3600))
+        let tracks = try reader.tracks(source: .hour, from: 0, to: 8 * 86_400, metric: .cpu)
+        let filters: [(ProcessTrack) -> Bool] = [{ _ in true }, { $0.name == "p1" }, { _ in false }]
+        for keeps in filters {
+            let expected = CalendarBucket.read(tracks.filter(keeps), bounds: bounds)
+            let read = try reader.calendarBuckets(metric: .cpu, everyApp: false, source: .hour, bounds: bounds, bucket: 3600, keeps: keeps)
+            #expect(read.recorded && read.buckets.count == expected.count)
+            for (a, b) in zip(read.buckets, expected) {
+                #expect((a.total == nil) == (b.total == nil) && a.apps.keys == b.apps.keys)
+                #expect(b.apps.allSatisfy { abs(a.apps[$0.key, default: -1] - $0.value) < 1e-9 })
+            }
+        }
+        // An old day has hour rows only: the total of a shorter bar stays the sum of its apps.
+        try r.tier("process_hour", 0, cpu: 20)
+        try r.db.write { try $0.execute(sql: "INSERT INTO system_hour(bucket, samples, cpu_avg) VALUES (0, 720, 50)") }
+        let old = try reader.calendarBuckets(metric: .cpu, everyApp: true, source: .hour, bounds: [0, 300], bucket: 300, keeps: { _ in true })
+        let bar = try #require(old.buckets.first), total = try #require(bar.total)
+        #expect(abs(total - bar.apps.values.reduce(0, +)) < 1e-9)
+        let later = try reader.calendarBuckets(metric: .cpu, everyApp: false, source: .hour, bounds: [90 * 86_400, 91 * 86_400],
+                                               bucket: 86_400, keeps: { _ in true })
+        #expect(!later.recorded && later.buckets.map(\.total) == [nil])
     }
 
     @Test func rawRowsHoldUntilNextRow() throws {

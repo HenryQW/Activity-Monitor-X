@@ -44,31 +44,37 @@ public enum AppSeries {
         max(from, tracks.compactMap { $0.slices.first?.start }.min() ?? from)
     }
 
-    /// Each key's time-weighted mean in each bucket of [from, to); the last bucket may be shorter.
-    private static func bucketed<Key: Hashable>(_ tracks: [ProcessTrack], from: Double, to: Double, bucket: Double,
-                                                key: (Int, ProcessTrack) -> Key) -> (starts: [Double], perKey: [Key: [Double]]) {
+    /// Calls `add` with each bucket of [from, to) that a slice of `track` overlaps, and what the slice adds to the
+    /// bucket's time-weighted mean; the last bucket may be shorter.
+    private static func spread(_ track: ProcessTrack, starts: [Double], from: Double, to: Double, bucket: Double,
+                               add: (Int, Double) -> Void) {
+        for slice in track.slices {
+            let lo = max(Int(((slice.start - from) / bucket).rounded(.down)), 0)
+            let hi = min(Int(((slice.end - from) / bucket).rounded(.up)), starts.count)
+            guard lo < hi else { continue }
+            for b in lo..<hi {
+                let width = min(starts[b] + bucket, to) - starts[b]
+                let overlap = min(slice.end, starts[b] + bucket, to) - max(slice.start, starts[b])
+                if overlap > 0 { add(b, slice.value * overlap / width) }
+            }
+        }
+    }
+
+    /// Each app's time-weighted mean in each bucket of [from, to).
+    private static func bucketed(_ tracks: [ProcessTrack], from: Double, to: Double, bucket: Double) -> (starts: [Double], perApp: [AppKey: [Double]]) {
         let starts = Array(stride(from: from, to: to, by: bucket))
         // One key lookup per track, not per slice: hashing the app key per slice dominated the 24H stack.
-        var slot: [Key: Int] = [:]
+        var slot: [AppKey: Int] = [:]
         var values: [[Double]] = []
-        for (t, track) in tracks.enumerated() {
-            let k = key(t, track)
-            var i = slot[k]
-            for slice in track.slices {
-                let lo = max(Int(((slice.start - from) / bucket).rounded(.down)), 0)
-                let hi = min(Int(((slice.end - from) / bucket).rounded(.up)), starts.count)
-                guard lo < hi else { continue }
-                for b in lo..<hi {
-                    let width = min(starts[b] + bucket, to) - starts[b]
-                    let overlap = min(slice.end, starts[b] + bucket, to) - max(slice.start, starts[b])
-                    guard overlap > 0 else { continue }
-                    if i == nil {
-                        i = values.count
-                        slot[k] = i
-                        values.append(Array(repeating: 0, count: starts.count))
-                    }
-                    values[i!][b] += slice.value * overlap / width
+        for track in tracks {
+            var i = slot[track.app]
+            spread(track, starts: starts, from: from, to: to, bucket: bucket) { b, value in
+                if i == nil {
+                    i = values.count
+                    slot[track.app] = i
+                    values.append(Array(repeating: 0, count: starts.count))
                 }
+                values[i!][b] += value
             }
         }
         return (starts, slot.mapValues { values[$0] })
@@ -81,8 +87,8 @@ public enum AppSeries {
     /// Tracks at the indices in `otherOnly` never get a series of their own: their values add to Other.
     public static func stacked(_ tracks: [ProcessTrack], from: Double, to: Double, bucket: Double, top: Int = 5,
                                always: Set<String> = [], otherOnly: Set<Int> = []) -> [SeriesPoint] {
-        let (starts, perApp) = bucketed(without(tracks, otherOnly), from: from, to: to, bucket: bucket) { $1.app }
-        let forced = otherOnly.isEmpty ? [:] : bucketed(otherOnly.sorted().map { tracks[$0] }, from: from, to: to, bucket: bucket) { $1.app }.perKey
+        let (starts, perApp) = bucketed(without(tracks, otherOnly), from: from, to: to, bucket: bucket)
+        let forced = otherOnly.isEmpty ? [:] : bucketed(otherOnly.sorted().map { tracks[$0] }, from: from, to: to, bucket: bucket).perApp
         let widths = starts.map { min($0 + bucket, to) - $0 }
         let totals = starts.indices.map { b in
             perApp.values.reduce(0) { $0 + $1[b] } + forced.values.reduce(0) { $0 + $1[b] }
@@ -174,21 +180,38 @@ public enum AppSeries {
     public static func ranking(_ allTracks: [ProcessTrack], from: Double, to: Double, bucket: Double,
                                excluding: Set<Int> = [], exitedBefore: Double = 0) -> [AppRank] {
         let tracks = without(allTracks, excluding)
-        let perTrack = bucketed(tracks, from: from, to: to, bucket: bucket) { i, _ in i }.perKey
-        var byApp: [AppKey: [Int]] = [:]
-        for i in perTrack.keys { byApp[tracks[i].app, default: []].append(i) }
-        return byApp.map { app, indices in
-            var buckets = perTrack[indices[0]]!
-            for i in indices.dropFirst() { for (b, v) in perTrack[i]!.enumerated() { buckets[b] += v } }
-            let procs = indices.map { i in
-                let track = tracks[i]
-                return ProcessRank(processID: track.processID, pid: track.pid, startTime: track.startTime, name: track.name,
-                                   average: track.average(from: from, to: to), peak: perTrack[i]!.max()!,
-                                   lastSeen: track.lastSeen, exited: track.lastSeen < exitedBefore, uid: track.uid)
+        let starts = Array(stride(from: from, to: to, by: bucket))
+        var slot: [AppKey: Int] = [:]
+        var rows: [[Double]] = [], ranks: [[ProcessRank]] = []
+        // One process's buckets, cleared after each: a row per process is about 1 GB with a day's processes.
+        var row = Array(repeating: 0.0, count: starts.count)
+        for track in tracks {
+            var lo = starts.count, hi = 0
+            spread(track, starts: starts, from: from, to: to, bucket: bucket) { b, value in
+                row[b] += value
+                (lo, hi) = (min(lo, b), max(hi, b + 1))
             }
-            // A reused pid ties on pid too: the start time keeps the order from depending on dictionary order.
-            let sorted = procs.sorted { ($1.average, $0.pid, $0.startTime) < ($0.average, $1.pid, $1.startTime) }
-            return AppRank(app: app, average: procs.reduce(0) { $0 + $1.average }, peak: buckets.max()!, processes: sorted)
+            guard lo < hi else { continue }
+            let i = slot[track.app] ?? rows.count
+            if i == rows.count {
+                slot[track.app] = i
+                rows.append(Array(repeating: 0, count: starts.count))
+                ranks.append([])
+            }
+            var peak = 0.0
+            for b in lo..<hi {
+                peak = max(peak, row[b])
+                rows[i][b] += row[b]
+                row[b] = 0
+            }
+            ranks[i].append(ProcessRank(processID: track.processID, pid: track.pid, startTime: track.startTime, name: track.name,
+                                        average: track.average(from: from, to: to), peak: peak,
+                                        lastSeen: track.lastSeen, exited: track.lastSeen < exitedBefore, uid: track.uid))
+        }
+        return slot.map { app, i in
+            // A reused pid ties on pid too: the start time keeps the order of the processes fixed.
+            let sorted = ranks[i].sorted { ($1.average, $0.pid, $0.startTime) < ($0.average, $1.pid, $1.startTime) }
+            return AppRank(app: app, average: ranks[i].reduce(0) { $0 + $1.average }, peak: rows[i].max()!, processes: sorted)
         }.sorted { ($1.average, $0.app.key) < ($0.average, $1.app.key) }
     }
 }

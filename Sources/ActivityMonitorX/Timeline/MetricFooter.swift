@@ -30,7 +30,7 @@ struct MetricFooter: View {
         let state: LoadState
     }
 
-    private struct GraphPoint: Identifiable {
+    private struct GraphPoint: Identifiable, Equatable {
         var id: String { "\(series) \(bucket)" }
         let bucket: Double
         let series: String
@@ -56,7 +56,7 @@ struct MetricFooter: View {
             if series.isEmpty {
                 Text("No data").foregroundStyle(.secondary)
             } else {
-                chart(series, title: title, names: names, percent: percent)
+                TrendChart(series: series, title: title, names: names, percent: percent).equatable()
             }
         }
         .frame(width: 140, height: 32)
@@ -65,21 +65,29 @@ struct MetricFooter: View {
               + (names.count > 1 ? ": \(names[0]) in the accent colour, \(names[1]) in grey" : ""))
     }
 
-    private func chart(_ series: [GraphPoint], title: String, names: [String], percent: Bool) -> some View {
-        Chart(series) { p in
-            if names.count == 1 {
-                AreaMark(x: .value("Time", Date(timeIntervalSince1970: p.bucket)), y: .value(title, p.value))
-                    .foregroundStyle(Color.accentColor.opacity(0.25))
+    /// Equatable, so the 2 s readings beside it do not draw the same trend again.
+    private struct TrendChart: View, Equatable {
+        let series: [GraphPoint]
+        let title: String
+        let names: [String]
+        let percent: Bool
+
+        var body: some View {
+            Chart(series) { p in
+                if names.count == 1 {
+                    AreaMark(x: .value("Time", Date(timeIntervalSince1970: p.bucket)), y: .value(title, p.value))
+                        .foregroundStyle(Color.accentColor.opacity(0.25))
+                }
+                LineMark(x: .value("Time", Date(timeIntervalSince1970: p.bucket)), y: .value(title, p.value),
+                         series: .value("Series", p.series))
+                    .foregroundStyle(by: .value("Series", p.series))
             }
-            LineMark(x: .value("Time", Date(timeIntervalSince1970: p.bucket)), y: .value(title, p.value),
-                     series: .value("Series", p.series))
-                .foregroundStyle(by: .value("Series", p.series))
+            .chartForegroundStyleScale(domain: names, range: [Color.accentColor, Color.secondary].prefix(names.count).map { $0 })
+            .chartLegend(.hidden)
+            .chartXAxis(.hidden)
+            .chartYAxis(.hidden)
+            .chartYScale(domain: 0...(percent ? 100 : max(series.map(\.value).max() ?? 0, 1)))
         }
-        .chartForegroundStyleScale(domain: names, range: [Color.accentColor, Color.secondary].prefix(names.count).map { $0 })
-        .chartLegend(.hidden)
-        .chartXAxis(.hidden)
-        .chartYAxis(.hidden)
-        .chartYScale(domain: 0...(percent ? 100 : max(series.map(\.value).max() ?? 0, 1)))
     }
 
     /// The graph's title, its series and whether it is a percentage.
