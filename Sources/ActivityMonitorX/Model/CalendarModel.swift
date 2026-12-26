@@ -341,7 +341,8 @@ final class CalendarModel {
                 let first = AppSeries.recordedStart(kept, from: from), last = min(to, now)
                 return last > first ? AppSeries.ranking(kept, from: first, to: last, bucket: last - first) : []
             }
-            let change = AppChange.biggest(ranking(start, end), previous: ranking(before.start, before.end))
+            let previous = Dictionary(uniqueKeysWithValues: ranking(before.start, before.end).map { ($0.app, $0.average) })
+            let change = AppChange.biggest(ranking(start, end), previous: previous)
             guard let now = try? stats(start, end), let then = try? stats(before.start, before.end) else { return nil }
             return CalendarComparison(before: before, now: now, then: then, change: change)
         }.value

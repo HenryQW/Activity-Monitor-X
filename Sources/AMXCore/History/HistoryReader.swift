@@ -110,6 +110,21 @@ public struct HistoryReader {
     }
 
     public func tracks(source: HistorySource, from start: Double, to end: Double, metric: Metric) throws -> [ProcessTrack] {
+        var result: [ProcessTrack] = []
+        try stream(source: source, from: start, to: end, metric: metric, process: { track in
+            result.append(track)
+            return result.count - 1
+        }, slice: { result[$0].slices.append($1) })
+        return result.filter { !$0.slices.isEmpty }
+    }
+
+    /// Reads the processes and their slices and stores neither. `process` gets each process once, without slices, and
+    /// returns the caller's index for it, or nil to get none of its slices. `slice` then gets each slice with that index:
+    /// in time order for one process, mixed between processes. Returns the earliest slice start over all processes, the
+    /// skipped ones too; nil when no process has data.
+    @discardableResult
+    func stream(source: HistorySource, from start: Double, to end: Double, metric: Metric,
+                process: (ProcessTrack) -> Int?, slice: (Int, Slice) -> Void) throws -> Double? {
         let tier: Tier
         switch source {
         case .live: preconditionFailure("live range is served over XPC, not the database")
@@ -138,19 +153,22 @@ public struct HistoryReader {
             ORDER BY t.\(tier.time)
             """
         struct Builder {
-            var track: ProcessTrack
-            let firstSeen: Double
+            let index: Int?
+            let firstSeen: Double, lastSeen: Double
             var last: (t: Double, v: Double)?
         }
-        func close(_ b: inout Builder, next: Double) {
+        var first: Double?
+        func close(_ b: Builder, next: Double) {
             guard let (t, v) = b.last else { return }
             // A bucket row averages alive time only, so it starts no earlier than the process.
             let sliceStart = max(t, b.firstSeen, start)
             // Raw rows follow the rollup: a gap past the hold means the row covered one 5 s tick.
             let sliceEnd = tier.isRaw && next.isFinite
                 ? min(next - t <= tier.hold ? next : t + 5, end)
-                : min(next, t + tier.hold, b.track.lastSeen + 60, end)  // last_seen is a minute's first tick
-            if sliceStart < sliceEnd { b.track.slices.append(Slice(start: sliceStart, end: sliceEnd, value: v)) }
+                : min(next, t + tier.hold, b.lastSeen + 60, end)  // last_seen is a minute's first tick
+            guard sliceStart < sliceEnd else { return }
+            first = min(first ?? sliceStart, sliceStart)
+            if let index = b.index { slice(index, Slice(start: sliceStart, end: sliceEnd, value: v)) }
         }
         // Stream with positional access: name-based Row copies dominated the 90-day query.
         var builders: [Builder] = []
@@ -163,22 +181,18 @@ public struct HistoryReader {
                 let facts = known.insert(ProcessFacts(name: name, app: AppKey(key: appPath ?? name, name: appName ?? name), path: r[8],
                                                       bundleID: r[9], teamID: r[10], uid: r[11])).memberAfterInsert
                 let track = ProcessTrack(processID: id, pid: r[1], startTime: r[2], lastSeen: r[7], slices: [], facts: facts)
-                builders.append(Builder(track: track, firstSeen: r[6]))
+                builders.append(Builder(index: process(track), firstSeen: r[6], lastSeen: track.lastSeen))
             }
             let rows = try Row.fetchCursor(db, sql: sql, arguments: [start - tier.hold, end])
             while let r = try rows.next() {
                 guard let i = slot[r[0]] else { continue }
                 let t: Double = r[1]
-                close(&builders[i], next: t)
+                close(builders[i], next: t)
                 builders[i].last = (t, r[2])
             }
         }
-        var result: [ProcessTrack] = []
-        for var b in builders {
-            close(&b, next: .infinity)
-            if !b.track.slices.isEmpty { result.append(b.track) }
-        }
-        return result
+        for b in builders { close(b, next: .infinity) }
+        return first
     }
 }
 

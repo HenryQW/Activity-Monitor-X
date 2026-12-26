@@ -46,7 +46,8 @@ private func rank(_ app: String, _ average: Double) -> AppRank {
 }
 
 @Test func biggestChangesCountAbsentAppsAsZero() {
-    let (up, down) = AppChange.biggest([rank("A", 10), rank("B", 5), rank("D", 3)], previous: [rank("A", 2), rank("C", 4), rank("D", 3)])
+    let key = { AppKey(key: $0, name: $0) }
+    let (up, down) = AppChange.biggest([rank("A", 10), rank("B", 5), rank("D", 3)], previous: [key("A"): 2, key("C"): 4, key("D"): 3])
     #expect(up.map(\.app.key) == ["A", "B"])
     #expect(up.map(\.delta) == [8, 5])
     #expect(down.map(\.app.key) == ["C"])
