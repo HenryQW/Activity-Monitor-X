@@ -98,10 +98,19 @@ public struct HistoryReader {
 
     public let device: Device
 
-    public init(pool: DatabasePool, device: Device = .current) {
+    /// A process that ended in the writer's last minute is still open in the database.
+    private let pidRuns: @Sendable (Int32) -> Bool
+
+    public init(pool: DatabasePool, device: Device = .current,
+                isRunning: @escaping @Sendable (Int32) -> Bool = { HistoryReader.isRunning($0) }) {
         self.pool = pool
         self.device = device
+        pidRuns = isRunning
     }
+
+    /// Another user's process gives EPERM.
+    // shortcut: a pid reused within the writer's last minute keeps the hold, compare start times if that shows.
+    public static func isRunning(_ pid: Int32) -> Bool { kill(pid, 0) == 0 || errno == EPERM }
 
     private struct Tier {
         let table: String, time: String, hold: Double
@@ -140,31 +149,41 @@ public struct HistoryReader {
         let metaSQL = """
             SELECT id, pid, start_time, name, app_path, app_name, first_seen,
                    \(Schema.lastSeenSQL), path,
-                   bundle_id, team_id, uid
+                   bundle_id, team_id, uid, last_seen = 9e999
             FROM processes WHERE last_seen > ? AND first_seen < ?
             """
         // In time order the key serves the order and each process folds its rows as they come:
         // no join and no sort over the (up to ~900k) rows.
         let sql = """
-            SELECT t.process_id, t.\(tier.time), \(value)
+            SELECT t.process_id, t.\(tier.time), \(value), \(tier.isRaw ? "\(AMX.tick)" : "t.samples")
             FROM \(tier.table) t
             WHERE t.\(tier.time) >= ? AND t.\(tier.time) < ?
             ORDER BY t.\(tier.time)
             """
         struct Builder {
             let index: Int?
+            let pid: Int32, isOpen: Bool
             let firstSeen: Double, lastSeen: Double
-            var last: (t: Double, v: Double)?
+            /// `covered`: the seconds that the row has data for.
+            var last: (t: Double, v: Double, covered: Double)?
         }
         var first: Double?
         func close(_ b: Builder, next: Double) {
-            guard let (t, v) = b.last else { return }
+            guard let (t, v, covered) = b.last, t < end else { return }
             // A bucket row averages alive time only, so it starts no earlier than the process.
-            let sliceStart = max(t, b.firstSeen, start)
-            // Raw rows follow the rollup: a gap past the hold means the row covered one 5 s tick.
-            let sliceEnd = tier.isRaw && next.isFinite
-                ? min(next - t <= tier.hold ? next : t + 5, end)
-                : min(next, t + tier.hold, b.lastSeen + 60, end)  // last_seen is a minute's first tick
+            let rowStart = max(t, b.firstSeen)
+            let sliceStart = max(rowStart, start)
+            let stop: Double
+            if tier.isRaw && next.isFinite {
+                // Raw rows follow the rollup: a gap past the hold means the row covered one 5 s tick.
+                stop = next - t <= tier.hold ? next : t + AMX.tick
+            } else if next.isFinite || (b.isOpen && pidRuns(b.pid)) {
+                stop = min(next, t + tier.hold, b.lastSeen + 60)  // last_seen is a minute's first tick
+            } else {
+                // Ends where the rollup ends it; `last_seen` is later when the last buckets have no row.
+                stop = min(max(rowStart + covered, b.lastSeen + AMX.tick), t + tier.hold)
+            }
+            let sliceEnd = min(stop, end)
             guard sliceStart < sliceEnd else { return }
             first = min(first ?? sliceStart, sliceStart)
             if let index = b.index { slice(index, Slice(start: sliceStart, end: sliceEnd, value: v)) }
@@ -180,14 +199,15 @@ public struct HistoryReader {
                 let facts = known.insert(ProcessFacts(name: name, app: AppKey(key: appPath ?? name, name: appName ?? name), path: r[8],
                                                       bundleID: r[9], teamID: r[10], uid: r[11])).memberAfterInsert
                 let track = ProcessTrack(processID: id, pid: r[1], startTime: r[2], lastSeen: r[7], slices: [], facts: facts)
-                builders.append(Builder(index: process(track), firstSeen: r[6], lastSeen: track.lastSeen))
+                builders.append(Builder(index: process(track), pid: track.pid, isOpen: r[12], firstSeen: r[6], lastSeen: track.lastSeen))
             }
-            let rows = try Row.fetchCursor(db, sql: sql, arguments: [start - tier.hold, end])
+            // A raw row just past the window starts no slice, but shows that the row before it is not the last one.
+            let rows = try Row.fetchCursor(db, sql: sql, arguments: [start - tier.hold, tier.isRaw ? end + tier.hold : end])
             while let r = try rows.next() {
                 guard let i = slot[r[0]] else { continue }
                 let t: Double = r[1]
                 close(builders[i], next: t)
-                builders[i].last = (t, r[2])
+                builders[i].last = (t, r[2], r[3])
             }
         }
         for b in builders { close(b, next: .infinity) }

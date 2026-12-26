@@ -18,7 +18,6 @@ private struct Rig {
             return db.lastInsertedRowID
         }
     }
-    /// One more process of the same app.
     func add(pid: Int32, startTime: Double, firstSeen: Double, lastSeen: Double) throws -> Int64 {
         try db.write { db in
             try ProcessRecord(id: nil, pid: pid, startTime: startTime, name: "p", path: nil, appPath: nil, appName: nil,
@@ -126,7 +125,7 @@ private let testDevice = Device(cores: 10, memory: 17_179_869_184)
     @Test func totalsPerIntervalFromHourTier() throws {
         let r = try Rig(lastSeen: 10_740)
         try r.tier("process_hour", 0, cpu: 10)
-        try r.tier("process_hour", 7200, cpu: 30)
+        try r.tier("process_hour", 7200, cpu: 30, samples: 3600)
         let reader = HistoryReader(pool: r.pool)
         func totals(_ bounds: [Double]) throws -> [Double?] {
             let tracks = try reader.tracks(source: .hour, from: bounds[0], to: bounds[bounds.count - 1], metric: .cpu)
@@ -206,7 +205,6 @@ private let testDevice = Device(cores: 10, memory: 17_179_869_184)
         #expect(spans(t) == [[0, 30, 10], [30, 60, 50]])
     }
 
-    /// A row whose next row is past the window is not the last one: it holds to the window's end.
     @Test func endedProcessLastRowCoversOneTick() throws {
         let r = try Rig(lastSeen: 0)
         try r.raw(10, cpu: 50)
@@ -215,7 +213,24 @@ private let testDevice = Device(cores: 10, memory: 17_179_869_184)
         #expect(try r.tracks(.hour, .cpu, end: 30).map(spans) == [[[10, 30, 50]]])
     }
 
-    /// One process after another, each of one tick at 40 %: the app used 40 %.
+    @Test func openProcessHoldsOnlyWhileItsPidRuns() throws {
+        let r = try Rig(lastSeen: .infinity)
+        try r.db.write { try $0.execute(sql: "INSERT INTO system_samples(ts) VALUES (0), (55)") }
+        try r.raw(0, cpu: 3)
+        func read(pidRuns: Bool) throws -> [[[Double]]] {
+            try HistoryReader(pool: r.pool, isRunning: { _ in pidRuns }).tracks(source: .raw, from: 0, to: 60, metric: .cpu).map(spans)
+        }
+        #expect(try read(pidRuns: false) == [[[0, 5, 3]]])
+        #expect(try read(pidRuns: true) == [[[0, 60, 3]]])
+    }
+
+    /// pid 1 belongs to root.
+    @Test func isRunningSeesOwnAndOtherUsersProcesses() {
+        #expect(HistoryReader.isRunning(getpid()))
+        #expect(HistoryReader.isRunning(1))
+        #expect(!HistoryReader.isRunning(.max))
+    }
+
     @Test func manyShortProcessesAddUpToTheirSamples() throws {
         let r = try Rig(lastSeen: 0)
         for i in 0..<12 {
@@ -237,7 +252,7 @@ private let testDevice = Device(cores: 10, memory: 17_179_869_184)
         #expect(tracks.map(spans) == [[[0, 60, 3]], [[0, 5, 80]]])
     }
 
-    /// The Mac slept from 35 to 3000, and one of the two processes was gone after it.
+    /// The Mac slept from 35 to 3000.
     @Test func processGoneAfterSleepCoversOneTick() throws {
         let r = try Rig(lastSeen: 0)
         try r.raw(0, cpu: 10)
@@ -277,7 +292,6 @@ private let testDevice = Device(cores: 10, memory: 17_179_869_184)
         }
     }
 
-    /// The writer, the rollup and the reader agree: 24 short processes of one tick at 50 %, and a quiet one that lives on.
     @Test func rawAndMinuteTotalsAgree() throws {
         let path = NSTemporaryDirectory() + "amx-\(UUID().uuidString).sqlite"
         let db = try Store.openWriter(path: path)
@@ -319,7 +333,7 @@ private let testDevice = Device(cores: 10, memory: 17_179_869_184)
         try r.tier("process_minute", 0, cpu: 20)
         try r.tier("process_minute", 60, cpu: 20)
         let t = try #require(try r.tracks(.day, .cpu, end: 3600).first)
-        #expect(t.slices.last?.end == 160)
+        #expect(t.slices.last?.end == 105)
     }
 
     @Test func openProcessStopsAtWritersLastMinute() throws {
@@ -352,9 +366,9 @@ private let testDevice = Device(cores: 10, memory: 17_179_869_184)
     @Test func shortLivedProcessHoldsHourRowOnlyWhileAlive() throws {
         let b = 7200.0
         let r = try Rig(lastSeen: b + 1800, firstSeen: b + 1800)
-        try r.tier("process_hour", b, cpu: 50)
+        try r.tier("process_hour", b, cpu: 50, samples: 40)
         let t = try #require(try r.tracks(.week, .cpu, end: 7 * 86_400).first)
-        #expect(spans(t) == [[b + 1800, b + 1860, 50]])
+        #expect(spans(t) == [[b + 1800, b + 1840, 50]])
     }
 
     @Test func processStartingAtRangeEndGivesNoTrack() throws {
@@ -372,11 +386,11 @@ private let testDevice = Device(cores: 10, memory: 17_179_869_184)
     }
 
     @Test func rawGapPastHeartbeatCoversOneTick() throws {
-        let r = try Rig(lastSeen: 159)
+        let r = try Rig(lastSeen: 100)
         try r.raw(0, cpu: 1)
         try r.raw(100, cpu: 2)
         let t = try #require(try r.tracks(.hour, .cpu, end: 200).first)
-        #expect(spans(t) == [[0, 5, 1], [100, 165, 2]])
+        #expect(spans(t) == [[0, 5, 1], [100, 105, 2]])
     }
 
     @Test func lastRowCappedAtHold() throws {

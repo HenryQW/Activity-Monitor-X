@@ -31,7 +31,8 @@ enum AgentFixture {
             var mds: Int64 = 0, safari: Int64 = 0
             for (i, (record, cpu, mem)) in processes.enumerated() {
                 var record = record
-                record.pid = Int32(100 + i)
+                // Safari is open: pid 1 always runs.
+                record.pid = i == 0 ? 1 : Int32(100 + i)
                 try record.insert(db)
                 let id = db.lastInsertedRowID
                 if record.name == "mds_stores" { mds = id }

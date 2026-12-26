@@ -699,3 +699,11 @@ The user was asleep from 02:37. For each decision: the goal, the options, my rec
 - **Not changed:** 1H (15 s), the Calendar (5 min, its Day view draws 5 min bars), and the readings of Energy, Hardware and the menu bar item.
 - **Disk:** its Live charts and "Read now" and "Write now" step every 2 s, not every second. The rates come from counters that only rise, divided by the time between two reads, so no byte or operation is lost; a peak of 1 s shows at the mean of its 2 s.
 - **Cost if wrong:** `HistorySource.isDue`, `LiveModel.step` and `HistoryModel.release`; no stored data changes.
+
+## D101: The last row of an ended process ends where the rollup ends it (user goal)
+
+- **Goal (user):** "Fix it." Live showed 533 % CPU for an app with many short processes, where the plain sum of the samples was 286 %. The reader held the last row of an ended process to the end of its minute.
+- **Options:** A, end the last row where the rollup ends it: one tick for a raw row, `samples` seconds for a minute or hour row; B, spread the end to the middle of the minute; C, guess from the CPU value whether the process still runs; D, write the exact end in the helper.
+- **Call:** A. The helper writes a row for each live process at the first tick of a minute, else only on a change, so only the last row has an unknown end. On one Mac, a row at 20 % or more has its next row one tick later in 99.6 % or more of the cases, so a missing one means that the process ended. All tiers now end it the same way. B and C stay guesses, and D needs a new helper.
+- **Last minute:** a process that ended in the helper's last minute is still open in the database, so an open process keeps its value only while its pid runs. A pid reused within that minute keeps the value too long, as before.
+- **Cost if wrong:** a quiet process loses up to 55 s of its last minute, as in the rollup; `HistoryReader.stream` only, no stored data changes.
