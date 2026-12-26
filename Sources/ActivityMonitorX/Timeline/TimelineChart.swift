@@ -9,6 +9,8 @@ struct TimelineChart: View {
     private let marks: [Mark]
     private let colors: [AppKey: Color]
     private let bucket: Double
+    /// `HistoryModel.minutesBefore`; nil in Live.
+    private let minutesBefore: Double?
     /// Live draws smooth curves (D27). A 1 s slide of the plot to each new second was measured at about 20 % CPU (the
     /// plot layer is drawn again every display frame), so Live steps with each draw (`LiveModel.step`).
     private let live: Bool
@@ -37,12 +39,12 @@ struct TimelineChart: View {
     /// `colors` holds every named app of `points`. With `highlighted` (search, or the hovered app key, "" for Other),
     /// the other series are dimmed to the `dim` opacity.
     /// `line` is the series of a hovered app without a band: it is drawn over the dimmed stack in `AppPalette.hover`.
-    init(points: [SeriesPoint], colors: [AppKey: Color], bucket: Double, live: Bool = false, metric: Metric, events: [EventMark],
+    init(points: [SeriesPoint], colors: [AppKey: Color], bucket: Double, minutesBefore: Double?, live: Bool = false, metric: Metric, events: [EventMark],
          highlighted: Set<String>? = nil, dim: Double = 0.25, line: [SeriesPoint]? = nil, span: ClosedRange<Date>?, commitSpan: ((ClosedRange<Date>) -> Void)?,
          otherProcesses: @escaping (Double) -> [(name: String, value: Double)], hover: @escaping (String, Bool) -> Void) {
         (self.points, self.colors, self.bucket, self.live, self.metric, self.events, self.span, self.commitSpan, self.otherProcesses)
             = (points, colors, bucket, live, metric, events, span, commitSpan, otherProcesses)
-        self.hover = hover
+        (self.hover, self.minutesBefore) = (hover, minutesBefore)
         series = Self.series(points, colors: colors, highlighted: highlighted, dim: dim)
         let labels = Dictionary(uniqueKeysWithValues: series.map { ($0.app, $0.label) })
         self.labels = labels
@@ -174,7 +176,7 @@ struct TimelineChart: View {
         let rows = AppSeries.bubbleRows(Array(points)) { metric.format($0) == zero }
         // Other's largest processes, under its row.
         let inOther = rows.last?.app == nil ? otherProcesses(b).filter { metric.format($0.value) != zero } : []
-        return PreviewCard(size: .compact, title: Date(seconds: b).formatted(.hover(bucket: bucket)),
+        return PreviewCard(size: .compact, title: Date(seconds: b).hoverTitle(bucket: bucket, minutesBefore: minutesBefore),
                            top: metric.format(points.reduce(0) { $0 + $1.value }),
                            sections: [.init(rows: rows.map { .init(swatch: $0.app.map { colors[$0]! } ?? AppPalette.other,
                                                                   label: labels[$0.app]!, value: metric.format($0.value)) }
@@ -231,6 +233,14 @@ extension FormatStyle where Self == Date.FormatStyle {
     static func hover(bucket: Double) -> Date.FormatStyle {
         if bucket >= 3600 { return .dateTime.month(.abbreviated).day().hour().minute() }
         return bucket < 60 ? .dateTime.hour().minute().second() : .dateTime.hour().minute()
+    }
+}
+
+extension Date {
+    /// A hover bubble's title. Before `minutesBefore` the value is a 1-minute average: the time has no seconds and says so.
+    func hoverTitle(bucket: Double, minutesBefore: Double?) -> String {
+        guard let minutesBefore, timeIntervalSince1970 < minutesBefore else { return formatted(.hover(bucket: bucket)) }
+        return formatted(.hover(bucket: 60)) + ", 1-minute average"
     }
 }
 
