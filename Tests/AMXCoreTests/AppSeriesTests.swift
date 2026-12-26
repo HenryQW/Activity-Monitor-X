@@ -314,7 +314,7 @@ private func exited(lastSeen: Double, before: Double) -> Bool {
 
 @Test func liveProcessMissingFromLatestSnapshotIsExited() {
     func proc(_ pid: Int32) -> LiveProcess {
-        LiveProcess(pid: pid, startTime: 1, name: "p\(pid)", appKey: "/A.app", appName: "A", path: nil, cpu: 1,
+        LiveProcess(pid: pid, startTime: 0, name: "p\(pid)", appKey: "/A.app", appName: "A", path: nil, cpu: 1,
                     mem: 0, diskR: 0, diskW: 0, netIn: 0, netOut: 0, gpu: 0, energy: 0)
     }
     func snap(_ ts: Double, _ pids: [Int32]) -> LiveSnapshot {

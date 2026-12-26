@@ -35,7 +35,10 @@ struct LaunchHistoryCard: View {
     struct Run: Equatable {
         let name: String
         let start: Double
+        /// The last record, or the range's end while it runs.
         let end: Double
+        /// Where the bar ends: at least one chart bucket after `start`, so a short run shows.
+        let barEnd: Double
         /// The runs this bar holds.
         var count = 1
     }
@@ -58,7 +61,7 @@ struct LaunchHistoryCard: View {
                         .accessibilityHidden(true)
                 }
                 ForEach(runs.indices, id: \.self) { i in
-                    BarMark(xStart: .value("Start", Date(seconds: runs[i].start)), xEnd: .value("End", Date(seconds: runs[i].end)),
+                    BarMark(xStart: .value("Start", Date(seconds: runs[i].start)), xEnd: .value("End", Date(seconds: runs[i].barEnd)),
                             y: .value("Process", runs[i].name), height: .fixed(8))
                         .foregroundStyle(color)
                         .accessibilityLabel(runs[i].name)
@@ -94,7 +97,7 @@ struct LaunchHistoryCard: View {
                     if let plot = proxy.plotFrame.map({ geo[$0] }) {
                         ForEach(runs.indices, id: \.self) { i in
                             let run = runs[i]
-                            if let x0 = proxy.position(forX: Date(seconds: run.start)), let x1 = proxy.position(forX: Date(seconds: run.end)),
+                            if let x0 = proxy.position(forX: Date(seconds: run.start)), let x1 = proxy.position(forX: Date(seconds: run.barEnd)),
                                let y = proxy.position(forY: run.name) {
                                 Color.clear.frame(width: max(x1 - x0, 1), height: 8)
                                     .position(x: plot.minX + (x0 + x1) / 2, y: plot.minY + y)
@@ -112,7 +115,7 @@ struct LaunchHistoryCard: View {
             .previewBeside(_hover.wrappedValue?.point) {
                 if let run = _hover.wrappedValue?.run { card(run, format) }
             }
-            .help("Each bar is one run of a process, or the runs that overlap. Click a bar to select its time on the chart.")
+            .help("Each bar is one run of a process, or the runs that overlap. Click a bar to select its time on the chart. An end can be up to about a minute early.")
             if launches.isEmpty {
                 Text("No process started or quit in this range").foregroundStyle(.secondary)
             } else {
@@ -128,19 +131,20 @@ struct LaunchHistoryCard: View {
         }
     }
 
-    /// Each process of a lane from its start (or `from`) to its last record, or to `to` while it runs; at least one chart
-    /// bucket wide, so a short run shows. Runs of a lane that overlap or touch share one bar, so a lane has at most one
-    /// bar a bucket.
+    /// Each process of a lane from its start (or `from`) to its last record, or to `to` while it runs; its bar is at
+    /// least one chart bucket wide. Bars of a lane that overlap or touch are one bar, so a lane has at most one bar a
+    /// bucket.
     static func runs(_ processes: [ProcessRank], lanes: Set<String>, from: Double, to: Double, bucket: Double) -> [Run] {
         let runs = processes.filter { lanes.contains($0.name) }.map { p in
             let start = min(max(p.startTime, from), to)
             let end = max(p.exited ? min(p.lastSeen, to) : to, start)
-            return Run(name: p.name, start: start, end: min(to, max(end, start + bucket)))
+            return Run(name: p.name, start: start, end: end, barEnd: min(to, max(end, start + bucket)))
         }
         var merged: [Run] = [], last: [String: Int] = [:]
         for run in runs.sorted(by: { $0.start < $1.start }) {
-            if let i = last[run.name], run.start <= merged[i].end {
-                merged[i] = Run(name: run.name, start: merged[i].start, end: max(merged[i].end, run.end), count: merged[i].count + 1)
+            if let i = last[run.name], run.start <= merged[i].barEnd {
+                merged[i] = Run(name: run.name, start: merged[i].start, end: max(merged[i].end, run.end),
+                                barEnd: max(merged[i].barEnd, run.barEnd), count: merged[i].count + 1)
             } else {
                 last[run.name] = merged.count
                 merged.append(run)
@@ -155,7 +159,7 @@ struct LaunchHistoryCard: View {
               let date = proxy.value(atX: location.x - plot.minX, as: Date.self),
               let name = proxy.value(atY: location.y - plot.minY, as: String.self) else { return nil }
         let t = date.timeIntervalSince1970
-        return runs.last { $0.name == name && $0.start <= t && t <= $0.end }
+        return runs.last { $0.name == name && $0.start <= t && t <= $0.barEnd }
     }
 
     private func span(_ run: Run, _ format: Date.FormatStyle) -> String {
@@ -167,8 +171,10 @@ struct LaunchHistoryCard: View {
         run.count > 1 ? "\(run.count.formatted()) runs, " : ""
     }
 
-    private static func length(_ run: Run) -> String {
-        Duration.seconds(run.end - run.start).formatted(.units(allowed: [.days, .hours, .minutes, .seconds], width: .abbreviated, maximumUnitCount: 2))
+    /// A run seen in one tick only can have lasted until the next minute's first tick.
+    static func length(_ run: Run) -> String {
+        let seconds = run.end - run.start
+        return seconds < AMX.tick ? "up to 1 min" : Duration.seconds(seconds).formatted(.units(allowed: [.days, .hours, .minutes, .seconds], width: .abbreviated, maximumUnitCount: 2))
     }
 
     private func card(_ run: Run, _ format: Date.FormatStyle) -> some View {
@@ -178,7 +184,7 @@ struct LaunchHistoryCard: View {
     }
 
     private func select(_ run: Run) {
-        history.span = run.start...run.end
+        history.span = run.start...run.barEnd
         selection.showChart = true
     }
 
@@ -203,7 +209,7 @@ struct LaunchRows: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .help("Select this time on the chart")
+            .help(event.isQuit ? "Quit up to about a minute after this time. Select this time on the chart" : "Select this time on the chart")
         }
     }
 }
