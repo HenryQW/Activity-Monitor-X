@@ -3,6 +3,7 @@ import Foundation
 import GRDB
 import Observation
 import os
+import SwiftUI
 
 enum LoadState: Equatable {
     case loading, empty, ready
@@ -172,7 +173,7 @@ final class HistoryModel {
     @ObservationIgnored var paused = false {
         didSet { if !paused, oldValue, isStale { reload() } }
     }
-    private var isStale: Bool { custom == nil && Date().timeIntervalSince1970 - requestedAt >= range.source.reloadInterval }
+    private var isStale: Bool { custom == nil && range.source.isDue(now: Date().timeIntervalSince1970, requestedAt: requestedAt) }
 
     /// Runs while a window is open: reload now, then as often as the range's source gains rows while the window ends now
     /// and shows on screen. Checks every 15 s, so a range change (which reloads at once) restarts the interval.
@@ -261,7 +262,7 @@ final class HistoryModel {
                 sparklines = loaded.sparklines
                 (changes, baseline) = (loaded.changes, loaded.baseline)
                 stacked = loaded.stacked
-                updateRanking()
+                clampSpan()
                 // A group without members in the range is ready with no points: "No Activity", not "Collecting".
                 state = loaded.recorded ? .ready : .empty
             case .failure(let error):
@@ -269,6 +270,24 @@ final class HistoryModel {
                 state = .failed(error.localizedDescription)
             }
         }
+    }
+
+    /// Reloads now when `ts` is newer than the data loaded or loading: an alert opened between two reloads shows its mark
+    /// and its apps. A custom window has a fixed end.
+    func loadThrough(_ ts: Double) {
+        if custom == nil, ts > requestedAt { reload() }
+    }
+
+    /// The range moved on with a reload: the part of the span that left it goes, and a span that left it whole is cleared.
+    /// The figures swap as on any reload, they do not roll (MOT-5).
+    private func clampSpan() {
+        guard let span else { return updateRanking() }
+        let from = max(span.lowerBound, start), to = min(span.upperBound, end)
+        let kept = from < to ? from...to : nil
+        guard kept != span else { return updateRanking() }
+        var still = Transaction()
+        still.disablesAnimations = true
+        withTransaction(still) { self.span = kept }
     }
 
     /// Only `stacked` uses the chosen colours, so a colour change builds it again from the loaded tracks, off the main
@@ -415,12 +434,16 @@ struct OtherCache {
 }
 
 extension HistorySource {
-    /// Seconds between reloads: about how often the source gains a row.
+    /// Seconds between reloads. The minute tier gains a row each minute, but one minute is 1/1440 of 24H and each load reads
+    /// the whole day again.
     var reloadInterval: Double {
         switch self {
         case .live, .raw: 15
-        case .minute: 60
+        case .minute: 120
         case .hour: 300
         }
     }
+
+    /// The one rule for a timed reload of a range that ends now.
+    func isDue(now: Double, requestedAt: Double) -> Bool { now - requestedAt >= reloadInterval }
 }

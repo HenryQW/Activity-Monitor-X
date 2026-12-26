@@ -80,6 +80,7 @@ final class Selection {
         // A range ends now (focus is relative to now) and clears a custom window and the span.
         history.range = focus.range
         history.span = focus.span
+        if let end = focus.span?.upperBound { history.loadThrough(end) }
         query = ""
         showChart = true
         sidebar = .apps
