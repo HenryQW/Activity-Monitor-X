@@ -81,6 +81,47 @@ private func spans(_ t: ProcessTrack) -> [[Double]] { t.slices.map { [$0.start, 
 
 private let testDevice = Device(cores: 10, memory: 17_179_869_184)
 
+private func sample(_ id: ProcessIdentity, cpu: Double) -> ProcessSample {
+    ProcessSample(identity: id, cpu: cpu, mem: 0, diskR: 0, diskW: 0, energy: 0, gpu: 0, netIn: 0, netOut: 0)
+}
+
+private func new(_ id: ProcessIdentity, app: String = "A") -> (RawProcess, AppInfo, teamID: String?) {
+    (RawProcess(identity: id, name: "p", path: nil, uid: 501, cpuNanos: 0, footprint: 0, diskRead: 0, diskWritten: 0,
+                wakeups: 0, translated: false),
+     AppInfo(appPath: "/\(app).app", appName: app, bundleID: nil), nil)
+}
+
+/// One hour of writer ticks, through the tick that rolls it, without those in `asleep`. Of the long processes, one runs on and
+/// the others end 33 s before `ends`.
+private func recordedHour(_ base: Double, ends: [Double], asleep: Range<Double> = 0..<0) throws -> (db: DatabaseQueue, reader: HistoryReader) {
+    let path = NSTemporaryDirectory() + "amx-\(UUID().uuidString).sqlite"
+    let db = try Store.openWriter(path: path)
+    let writer = SampleWriter(db: db, path: path, ticksPerCommit: 1000)
+    let last = ends.map { $0 - 33 } + [Double.infinity]
+    let steady = last.indices.map { ProcessIdentity(pid: Int32(10 + $0), startTime: 0) }
+    let changing = last.indices.map { ProcessIdentity(pid: Int32(20 + $0), startTime: 0) }
+    var now = base + 2
+    for i in 0...733 {
+        now = base + 2 + Double(i) * 5
+        if asleep.contains(now) { continue }
+        let short = ProcessIdentity(pid: Int32(100 + i), startTime: now)
+        var samples = [sample(short, cpu: 50)], started = [new(short, app: "C")]
+        for k in last.indices {
+            if now <= last[k] {
+                samples.append(sample(steady[k], cpu: 10))
+                samples.append(sample(changing[k], cpu: Double(i % 5) * 20 + Double(i / 12 % 2) * 40))
+            }
+            if i == 0 { started += [new(steady[k]), new(changing[k], app: "B")] }
+        }
+        var system = SystemSample()
+        system.cpu = Double(i % 7) * 10
+        try writer.write(now: now, processes: samples, newProcesses: started, system: system)
+    }
+    try writer.flush()
+    try Rollup.run(db: db, now: now, policy: RetentionPolicy())
+    return (db, HistoryReader(pool: try Store.openReader(path: path), isRunning: { _ in true }))
+}
+
 @Suite struct HistoryReaderTests {
     @Test func scoreTracksFromTiers() throws {
         let r = try Rig(lastSeen: 3600)
@@ -297,14 +338,6 @@ private let testDevice = Device(cores: 10, memory: 17_179_869_184)
         let db = try Store.openWriter(path: path)
         let writer = SampleWriter(db: db, path: path)
         let base = 1_800_000_000.0
-        func sample(_ id: ProcessIdentity, cpu: Double) -> ProcessSample {
-            ProcessSample(identity: id, cpu: cpu, mem: 0, diskR: 0, diskW: 0, energy: 0, gpu: 0, netIn: 0, netOut: 0)
-        }
-        func new(_ id: ProcessIdentity) -> (RawProcess, AppInfo, teamID: String?) {
-            (RawProcess(identity: id, name: "p", path: nil, uid: 501, cpuNanos: 0, footprint: 0, diskRead: 0, diskWritten: 0,
-                        wakeups: 0, translated: false),
-             AppInfo(appPath: "/A.app", appName: "A", bundleID: nil), nil)
-        }
         let quiet = ProcessIdentity(pid: 1, startTime: 0)
         for i in 0...24 {
             let now = base + Double(i) * 5
@@ -320,6 +353,109 @@ private let testDevice = Device(cores: 10, memory: 17_179_869_184)
                 .flatMap(\.slices).reduce(0.0) { $0 + $1.value * ($1.end - $1.start) }
             #expect(abs(total - 7200) < 1e-6)  // 24 x 5 s x 50 % + 120 s x 10 %
         }
+    }
+
+    /// 12 min without a tick, from the 5th tick of a minute to the 6th place of another one. One long process of each
+    /// kind ends at the first tick after the sleep.
+    @Test func sleepStaysEmptyInMinuteRows() throws {
+        let base = 1_800_000_000.0, from = base + 60, to = base + 3600
+        let (sleep, wake) = (base + 1227, base + 1947)
+        let (db, reader) = try recordedHour(base, ends: [base + 1980], asleep: sleep..<wake)
+        func total(_ tracks: [ProcessTrack], _ app: String) -> Double {
+            tracks.filter { $0.app.name == app }.flatMap(\.slices).reduce(0) { $0 + $1.value * ($1.end - $1.start) }
+        }
+        func cpu() throws -> [Double] { try reader.system(source: .raw, from: from, to: to, bucket: 5).map(\.cpu) }
+        let raw = try reader.tracks(source: .raw, from: from, to: to, metric: .cpu), system = try cpu()
+        let day = try reader.tracks(source: .minute, from: from, to: to, metric: .cpu)
+        try db.write { db in
+            for table in ["process_samples", "system_samples"] {
+                try db.execute(sql: "DELETE FROM \(table) WHERE ts < ?", arguments: [base + 2960])
+            }
+        }
+        for tracks in [day, try reader.tracks(source: .raw, from: from, to: to, metric: .cpu)] {
+            #expect(tracks.flatMap(\.slices).allSatisfy { $0.end <= sleep || $0.start >= wake })
+            for app in ["B", "C"] { #expect(abs(total(tracks, app) - total(raw, app)) < 1e-6) }
+            // The raw rule ends a quiet process 5 s after its last row, which is 20 s before the last tick here.
+            #expect(abs(total(tracks, "A") - total(raw, "A") - 2 * 20 * 10) < 1e-6)
+            let quiet = try #require(tracks.first { $0.pid == 11 })
+            #expect(quiet.slices.contains { $0.end == sleep } && quiet.slices.contains { $0.start == wake })
+            #expect(quiet.slices.last?.end == to)
+        }
+        let filled = try cpu()
+        #expect(filled.count == system.count)
+        #expect(abs(filled.reduce(0, +) - system.reduce(0, +)) / Double(system.count) < 0.1)
+    }
+
+    /// A bucket alone between two gaps shows its ticks from its start on.
+    @Test(arguments: [(HistorySource.minute, "minute", 60.0), (.hour, "hour", 3600)])
+    func quietProcessSkipsMissingBuckets(source: HistorySource, tier: String, width: Double) throws {
+        let r = try Rig(lastSeen: 1e9)
+        let half = Int(width / 10)
+        try r.tier("process_\(tier)", 0, cpu: 10, samples: Int(width))
+        try r.db.write { db in
+            for (bucket, ticks) in [(0, 2 * half), (1, half), (3, 1), (5, half), (6, 2 * half)] {
+                try db.execute(sql: "INSERT INTO system_\(tier)(bucket, samples) VALUES (?, ?)", arguments: [Double(bucket) * width, ticks])
+            }
+        }
+        let tracks = try HistoryReader(pool: r.pool).tracks(source: source, from: 0, to: 7 * width, metric: .cpu)
+        #expect(tracks.map(spans) == [[[0, 1.5 * width, 10], [3 * width, 3 * width + 5, 10], [5.5 * width, 7 * width, 10]]])
+    }
+
+    /// The size cap deletes the raw rows that the tiers hold, from the oldest on, and can stop inside a tick: 65 s before the
+    /// hour are left directly after its roll, and more when it stops in the middle of an hour.
+    @Test(arguments: [3535.0, 1760]) func fullHourAfterRawRowsAreDeleted(cut: Double) throws {
+        let base = 1_800_000_000.0, from = base + 60, to = base + 3660
+        // `rawStart` is 3600 and 1860 for the two cuts: processes end around it.
+        let (db, reader) = try recordedHour(base, ends: [base + 1860, base + 3600])
+        func read() throws -> (tracks: [ProcessTrack], system: [SystemPoint]) {
+            (try reader.tracks(source: .raw, from: from, to: to, metric: .cpu).sorted { $0.processID < $1.processID },
+             try reader.system(source: .raw, from: from, to: to, bucket: 15))
+        }
+        func averages(_ tracks: [ProcessTrack]) -> [AppKey: Double] {
+            Dictionary(uniqueKeysWithValues: AppSeries.ranking(tracks, from: from, to: to, bucket: 15).map { ($0.app, $0.average) })
+        }
+        let whole = try read()
+        try db.write { db in
+            for table in ["process_samples", "system_samples"] {
+                try db.execute(sql: "DELETE FROM \(table) WHERE ts < ?", arguments: [base + cut])
+            }
+            try db.execute(sql: """
+                DELETE FROM process_samples
+                WHERE (ts, process_id) IN (SELECT ts, process_id FROM process_samples ORDER BY ts, process_id LIMIT 1)
+                """)
+        }
+        let filled = try read()
+
+        #expect(AppSeries.recordedStart(whole.tracks, from: 0) == from && AppSeries.recordedStart(filled.tracks, from: 0) == from)
+        let (expected, apps) = (averages(whole.tracks), averages(filled.tracks))
+        #expect(expected.count == 3 && apps.keys == expected.keys)
+        #expect(apps.allSatisfy { abs($0.value - expected[$0.key, default: -1]) < 1e-6 })
+        #expect(filled.tracks.map(\.processID) == whole.tracks.map(\.processID))
+        for (a, b) in zip(filled.tracks, whole.tracks) {
+            #expect(abs(a.average(from: from, to: to) - b.average(from: from, to: to)) < 1e-6)
+            #expect(a.slices.first?.start == b.slices.first?.start && a.slices.last?.end == b.slices.last?.end)
+            #expect(zip(a.slices, a.slices.dropFirst()).allSatisfy { $0.end == $1.start })
+        }
+
+        #expect(filled.system.map(\.bucket) == (0..<240).map { from + Double($0) * 15 })
+        func mean(_ points: [SystemPoint]) -> Double { points.reduce(0) { $0 + $1.cpu } / Double(points.count) }
+        #expect(abs(mean(filled.system) - mean(whole.system)) < 1e-6)
+    }
+
+    @Test func rawStartIsNilWhereRecordingBegan() throws {
+        let r = try Rig(lastSeen: 1e9)
+        let reader = HistoryReader(pool: r.pool)
+        try r.raw(90, cpu: 1)
+        try r.db.write {
+            try $0.execute(sql: """
+                INSERT INTO system_samples(ts) VALUES (90);
+                INSERT INTO system_minute(bucket, samples) VALUES (60, 6);
+                INSERT OR REPLACE INTO meta(key, value) VALUES ('minute_watermark', 600);
+                """)
+        }
+        #expect(try reader.rawStart() == nil)
+        try r.db.write { try $0.execute(sql: "INSERT INTO system_minute(bucket, samples) VALUES (0, 12)") }
+        #expect(try reader.rawStart() == 180)
     }
 
     @Test func tracksCarryLastSeen() throws {
@@ -412,6 +548,17 @@ private let testDevice = Device(cores: 10, memory: 17_179_869_184)
         try r.tier("process_hour", 0, diskR: 3, diskW: 4)
         let s = try #require(try r.tracks(.week, .disk, end: 3600).first?.slices.first)
         #expect(s.value == 7)
+    }
+
+    /// An older helper could store 2^64 bytes in 5 s; the highest real rate seen is 3.3e9.
+    @Test func impossibleWriteRateCountsAsZero() throws {
+        for (table, range, rate) in [("process_minute", HistoryRange.day, 4.2e17), ("process_hour", HistoryRange.week, 5e15)] {
+            let r = try Rig(lastSeen: 1e9)
+            try r.tier(table, 0, diskR: 3, diskW: rate)
+            try r.tier(table, 3600, diskR: 3, diskW: 3.3e9)
+            let t = try #require(try r.tracks(range, .disk, end: range.seconds).first)
+            #expect(t.slices.map(\.value) == [3, 3.3e9 + 3])
+        }
     }
 
     @Test func systemSeriesUsesTierForRange() throws {

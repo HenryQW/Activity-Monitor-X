@@ -54,7 +54,8 @@ struct TimelineView: View {
             case .ready:
                 VStack(spacing: 0) {
                     if chart {
-                        TimelineChart(points: points, colors: colors, bucket: isLive ? 1 : history.loadedBucket, live: isLive, metric: history.metric,
+                        TimelineChart(points: points, colors: colors, bucket: isLive ? 1 : history.loadedBucket,
+                                      minutesBefore: isLive ? live.minutesBefore : history.minutesBefore, live: isLive, metric: history.metric,
                                       events: isLive ? [] : history.events,
                                       highlighted: banded ? [emphasised!] : bandless != nil ? []
                                           : selection.search.isEmpty ? nil : Set(shown.map(\.app.key)),
