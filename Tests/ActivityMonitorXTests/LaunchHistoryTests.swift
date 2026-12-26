@@ -58,7 +58,7 @@ func layoutTime(_ view: some View) throws -> Duration {
 
     /// Each click adds one page of 100 rows; the label counts the next page and the rows left.
     @Test func showMoreAddsOnePage() {
-        let key = LaunchHistoryCard.ListKey(app: "a", range: .week, custom: nil, span: nil)
+        let key = LaunchHistoryCard.ListKey(app: "a", range: .week, custom: nil, spanEnd: nil)
         func clicks(_ total: Int) -> [String] {
             var stored: (key: LaunchHistoryCard.ListKey, count: Int)?, steps: [String] = []
             while true {
@@ -79,13 +79,13 @@ func layoutTime(_ view: some View) throws -> Duration {
 
     /// Another app, range, custom window or span starts again at one page, so a click never lays out more than 100 rows.
     @Test func showMoreResetsOnAnotherList() {
-        let key = LaunchHistoryCard.ListKey(app: "a", range: .week, custom: nil, span: nil)
+        let key = LaunchHistoryCard.ListKey(app: "a", range: .week, custom: nil, spanEnd: nil)
         let stored = (key: key, count: 200)
         #expect(LaunchHistoryCard.listPage(stored, key: key, total: 980).shown == 200)
-        for other in [LaunchHistoryCard.ListKey(app: "b", range: .week, custom: nil, span: nil),
-                      LaunchHistoryCard.ListKey(app: "a", range: .day, custom: nil, span: nil),
-                      LaunchHistoryCard.ListKey(app: "a", range: .week, custom: 0...86_400, span: nil),
-                      LaunchHistoryCard.ListKey(app: "a", range: .week, custom: nil, span: 0...3600)] {
+        for other in [LaunchHistoryCard.ListKey(app: "b", range: .week, custom: nil, spanEnd: nil),
+                      LaunchHistoryCard.ListKey(app: "a", range: .day, custom: nil, spanEnd: nil),
+                      LaunchHistoryCard.ListKey(app: "a", range: .week, custom: 0...86_400, spanEnd: nil),
+                      LaunchHistoryCard.ListKey(app: "a", range: .week, custom: nil, spanEnd: 3600)] {
             let (shown, next) = LaunchHistoryCard.listPage(stored, key: other, total: 980)
             #expect(shown == 0 && next?.more == 100)
         }

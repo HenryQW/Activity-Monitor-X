@@ -143,7 +143,7 @@ private struct LiveButton: View {
     var body: some View {
         let on = history.range == .live
         let back = history.beforeLive.custom == nil ? "the \(history.beforeLive.range.spoken) range" : "the custom range"
-        let hint = on ? "Pause Live and return to \(back)" : "Start Live data: the chart updates every second"
+        let hint = on ? "Pause Live and return to \(back)" : "Start Live data: the chart updates every 2 seconds"
         Button("Live", systemImage: on ? "pause.fill" : "play.fill") { history.toggleLive() }
             .labelStyle(.iconOnly)
             .glassEffect(on ? .regular.tint(.accentColor) : .identity, in: .circle)

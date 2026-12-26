@@ -688,3 +688,14 @@ The user was asleep from 02:37. For each decision: the goal, the options, my rec
 - **Call:** A. It changes no figure and no schema. B writes the slice rules (hold times, the last minute of a process, gaps) a second time in SQL. C makes the figures older, so it stays the user's choice.
 - **Also:** nothing reloads on Alerts and on Disk's Space while the inspector is hidden, as on Hardware and Calendar, because nothing there reads the loaded history.
 - **Cost if wrong:** `HistoryReader.stream` and its three callers; no stored data changes.
+
+## D100: The app reloads and redraws less often (user pick)
+
+- **Goal (user):** less CPU and memory, after D99. The user picked four savings that D99 left open, because each makes a figure older or shows a spinner.
+- **Call:** 24H loads every 2 min, not every minute. Live draws every 2 s, not every second. 7D and longer load when a new hour is complete, not every 5 min. The loaded history goes when the window closes and loads again when it opens.
+- **Live:** the helper samples each second while the app asks, and gives only its latest snapshot, whose rates cover 1 s. The app still fetches each second and draws every second snapshot: a fetch every 2 s would drop half of the activity from the sums and miss short peaks. The helper does not change.
+- **New hour:** the helper writes `hour_watermark` when it rolls an hour, about 1 to 2 min after the hour. A load notes it, and the next load is due 3 min after the hour that follows. While the helper is late (after a sleep, or stopped), the app looks again every 5 min, as before.
+- **Older data on screen:** an alert newer than the loaded data loads the range when it opens; a span that the range moved past is cut or cleared. On 7D and longer, a process that quit can show as running until the next load, up to an hour; Quit itself checks the process first.
+- **Not changed:** 1H (15 s), the Calendar (5 min, its Day view draws 5 min bars), and the readings of Energy, Hardware and the menu bar item.
+- **Disk:** its Live charts and "Read now" and "Write now" step every 2 s, not every second. The rates come from counters that only rise, divided by the time between two reads, so no byte or operation is lost; a peak of 1 s shows at the mean of its 2 s.
+- **Cost if wrong:** `HistorySource.isDue`, `LiveModel.step` and `HistoryModel.release`; no stored data changes.

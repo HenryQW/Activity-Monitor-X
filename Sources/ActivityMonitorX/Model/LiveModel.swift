@@ -25,27 +25,40 @@ final class LiveModel {
     private var hidden: Set<Int> = []
     /// The last hovered bucket's Other breakdown; cleared with each rebuild.
     @ObservationIgnored private var otherCache: OtherCache?
-    private var end = 0.0
+    private(set) var end = 0.0
     /// Start of recorded time in the 5 min window: averages cover it only; the chart keeps the full 5 min.
     private var start = 0.0
-    /// The `end` of the last ranking: the table gets a new one every 5 s, the chart every second.
+    /// The `end` of the last ranking: the table gets a new one every 6 s, the chart every `step`.
     private var rankedAt = -Double.infinity
     private var generation = 0
     private var failures = 0
+    /// The `run()` that owns the data; nil when Live is paused or the window is closed. A reply belongs to the visit that
+    /// asked for it: one that lands later would leave a gap in the next visit's data.
+    @ObservationIgnored private var visit: UUID?
+    /// Internal so a test can hold a reply, and poll without a window.
+    @ObservationIgnored var fetch: @MainActor () async throws -> LiveSnapshot?
+    @ObservationIgnored var windowShown: @MainActor () -> Bool = { MainWindowRef.windowShown }
 
     init(history: HistoryModel, selection: Selection, client: DaemonClient = DaemonClient()) {
         self.history = history
         self.selection = selection
         self.client = client
+        fetch = { try await client.live() }
     }
+
+    /// Seconds between two draws. The fetches stay at 1 s: the helper keeps only its latest snapshot, which covers 1 s, and
+    /// the averages and peaks need each one.
+    static let step = 2.0
 
     /// Runs while the range is Live and a window is open; polls once a second while a window shows on screen and the screen
     /// shows app data or Energy's app inspector (a System screen reads its own data and must not wake amxd every second). Each
     /// visit to Live, and each return to the screen, starts afresh, so the backfill covers the time away.
     func run() async {
+        let visit = UUID()
+        self.visit = visit
         while history.range == .live && !Task.isCancelled {
             let appData = !selection.isSystem || selection.sidebar == .energy && selection.inspectorShown && selection.app != nil
-            let polling = appData && MainWindowRef.windowShown
+            let polling = appData && windowShown()
             if polling {
                 await poll()
             } else if live.latest != nil || live.metric != history.metric || state != .loading || lostAt != nil {
@@ -57,9 +70,16 @@ final class LiveModel {
         }
         // A later visit starts from its own data, not this visit's. A visit that started while this one finished its last
         // poll owns the data now.
-        guard history.range != .live else { return }
+        guard visit == self.visit else { return }
+        self.visit = nil
         live = LiveTracks(metric: history.metric)
         (state, lostAt) = (.loading, nil)
+        // A build in flight does not land either.
+        (generation, rankedAt) = (generation + 1, -.infinity)
+        // Still Live: the window closed, and nothing fades from what was drawn.
+        guard history.range == .live else { return }
+        (tracks, hidden, otherCache) = ([], [], nil)
+        (stacked, ranking, sparklines) = ([], [], [:])
     }
 
     /// Hides data of the old metric or filter and rebuilds at once; a new metric first loads its backfill.
@@ -85,22 +105,17 @@ final class LiveModel {
     }
 
     /// Fetches a snapshot now instead of waiting for the next tick (after a Quit).
-    func refresh() async { await poll() }
+    func refresh() async { await poll(drawNow: true) }
 
-    private func poll() async {
+    private func poll(drawNow: Bool = false) async {
+        guard let visit else { return }
         do {
-            guard let snapshot = try await client.live() else { return }
+            guard let snapshot = try await fetch(), visit == self.visit else { return }
             Self.log.debug("live poll: \(snapshot.processes.count) processes")
             (failures, lostAt) = (0, nil)
-            // The daemon repeats its latest snapshot for up to 3 s.
-            guard snapshot.ts > (live.latest ?? -.infinity) else { return }
-            let first = live.latest == nil
-            if first { live = LiveTracks(metric: history.metric) }
-            live.append(snapshot)
-            live.trim(before: snapshot.ts + 1 - 300)
-            if first { await loadBackfill() }
-            await rebuild()
+            await take(snapshot, drawNow: drawNow)
         } catch {
+            guard visit == self.visit else { return }
             // One missed poll keeps the last data; a lasting outage says so over the last data, or shows the error without it.
             failures += 1
             if failures == 3 { Self.log.error("live poll: \(error.localizedDescription, privacy: .public)") }
@@ -108,6 +123,23 @@ final class LiveModel {
                 if live.latest == nil { state = .failed(error.localizedDescription) } else if lostAt == nil { lostAt = live.latest }
             }
         }
+    }
+
+    func take(_ snapshot: LiveSnapshot, drawNow: Bool = false) async {
+        // The daemon repeats its latest snapshot for up to 3 s.
+        guard snapshot.ts > (live.latest ?? -.infinity) else {
+            if drawNow { await rebuild() }
+            return
+        }
+        let (visit, first) = (visit, live.latest == nil)
+        if first { live = LiveTracks(metric: history.metric) }
+        live.append(snapshot)
+        live.trim(before: snapshot.ts + 1 - 300)
+        if first { await loadBackfill() }
+        guard visit == self.visit else { return }
+        // Half a second less than the step: the snapshots come a little off the second.
+        guard drawNow || state != .ready || snapshot.ts + 1 - end >= Self.step - 0.5 else { return }
+        await rebuild()
     }
 
     /// Builds off the main actor; a newer rebuild supersedes an older one still running. Waits while a new metric's

@@ -3,7 +3,7 @@ import Foundation
 import Observation
 import os
 
-/// The Disk screen's own readings, apart from amxd: rates of each physical disk every second, volumes every 30 s, disks
+/// The Disk screen's own readings, apart from amxd: rates of each physical disk every `LiveModel.step`, volumes every 30 s, disks
 /// and their SMART health on start and on Refresh. Every read runs off the main actor.
 @Observable @MainActor
 final class DiskModel {
@@ -22,7 +22,7 @@ final class DiskModel {
     private(set) var health: [String: NVMeHealth] = [:]
     /// By BSD name; a disk seen on one read only has none.
     private(set) var perDisk: [String: DiskRate] = [:]
-    /// All physical disks together, one point a second, the last 300.
+    /// All physical disks together, one point a step, the last 5 min.
     private(set) var live: [(ts: Double, total: DiskRate)] = []
     private(set) var error: String?
     var selected: Item?
@@ -57,7 +57,7 @@ final class DiskModel {
     private func pollRates() async {
         while !Task.isCancelled {
             guard MainWindowRef.windowShown else {
-                // The first rate after the pause covers 1 s, not the pause.
+                // The first rate after the pause covers one step, not the pause.
                 await sampler.reset()
                 try? await Task.sleep(for: .seconds(1))
                 continue
@@ -68,10 +68,10 @@ final class DiskModel {
                 // A wall clock that stepped back starts the line again, so its times only rise.
                 if let last = live.last?.ts, ts <= last { live = [] }
                 live.append((ts, DiskMath.total(Array(rates.values))))
-                live.removeFirst(max(0, live.count - 300))
+                live.removeFirst(max(0, live.count - Int(300 / LiveModel.step)))
             }
             error = rates?.isEmpty == true ? "No disk statistics are available." : nil
-            try? await Task.sleep(for: .seconds(1))
+            try? await Task.sleep(for: .seconds(LiveModel.step))
         }
     }
 
