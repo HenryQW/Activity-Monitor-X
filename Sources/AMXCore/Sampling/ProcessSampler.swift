@@ -28,7 +28,7 @@ public final class ProcessSampler {
 
         for var cur in raw {
             let id = cur.identity
-            // The kernel computes written bytes as total minus read without a lock, so they can be below zero for a moment.
+            // Written bytes are total minus read, and the kernel does not update the two together: a read can give below zero.
             if Int64(bitPattern: cur.diskWritten) < 0 { cur.diskWritten = previous[id]?.diskWritten ?? 0 }
             next[id] = cur
             let gpuNow = gpuNanos[id.pid]

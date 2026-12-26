@@ -43,7 +43,7 @@ import Testing
         #expect(s.cpu == 50 && s.diskR == 100 && s.diskW == 100)
     }
 
-    /// The reads of the process are 5 s apart, whatever the time between the passes; GPU uses that time.
+    /// Process rates use the 5 s between its reads; GPU uses the time between the passes.
     @Test(arguments: [100.5, 105.0, 110.0])
     func stalledPassGivesNoFalseRates(secondPass: Double) {
         let sampler = ProcessSampler()
