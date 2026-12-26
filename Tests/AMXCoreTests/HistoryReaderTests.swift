@@ -91,8 +91,9 @@ private func new(_ id: ProcessIdentity, app: String = "A") -> (RawProcess, AppIn
      AppInfo(appPath: "/\(app).app", appName: app, bundleID: nil), nil)
 }
 
-/// One hour of writer ticks, through the tick that rolls it. Of the long processes, one runs on and the others end 33 s before `ends`.
-private func recordedHour(_ base: Double, ends: [Double]) throws -> (db: DatabaseQueue, reader: HistoryReader) {
+/// One hour of writer ticks, through the tick that rolls it, without those in `asleep`. Of the long processes, one runs on and
+/// the others end 33 s before `ends`.
+private func recordedHour(_ base: Double, ends: [Double], asleep: Range<Double> = 0..<0) throws -> (db: DatabaseQueue, reader: HistoryReader) {
     let path = NSTemporaryDirectory() + "amx-\(UUID().uuidString).sqlite"
     let db = try Store.openWriter(path: path)
     let writer = SampleWriter(db: db, path: path, ticksPerCommit: 1000)
@@ -102,6 +103,7 @@ private func recordedHour(_ base: Double, ends: [Double]) throws -> (db: Databas
     var now = base + 2
     for i in 0...733 {
         now = base + 2 + Double(i) * 5
+        if asleep.contains(now) { continue }
         let short = ProcessIdentity(pid: Int32(100 + i), startTime: now)
         var samples = [sample(short, cpu: 50)], started = [new(short, app: "C")]
         for k in last.indices {
@@ -351,6 +353,52 @@ private func recordedHour(_ base: Double, ends: [Double]) throws -> (db: Databas
                 .flatMap(\.slices).reduce(0.0) { $0 + $1.value * ($1.end - $1.start) }
             #expect(abs(total - 7200) < 1e-6)  // 24 x 5 s x 50 % + 120 s x 10 %
         }
+    }
+
+    /// 12 min without a tick, from the 5th tick of a minute to the 6th place of another one. Of the long processes, one ends
+    /// with its first tick after it.
+    @Test func sleepStaysEmptyInMinuteRows() throws {
+        let base = 1_800_000_000.0, from = base + 60, to = base + 3600
+        let (sleep, wake) = (base + 1227, base + 1947)
+        let (db, reader) = try recordedHour(base, ends: [base + 1980], asleep: sleep..<wake)
+        func total(_ tracks: [ProcessTrack], _ app: String) -> Double {
+            tracks.filter { $0.app.name == app }.flatMap(\.slices).reduce(0) { $0 + $1.value * ($1.end - $1.start) }
+        }
+        func cpu() throws -> [Double] { try reader.system(source: .raw, from: from, to: to, bucket: 5).map(\.cpu) }
+        let raw = try reader.tracks(source: .raw, from: from, to: to, metric: .cpu), system = try cpu()
+        let day = try reader.tracks(source: .minute, from: from, to: to, metric: .cpu)
+        try db.write { db in
+            for table in ["process_samples", "system_samples"] {
+                try db.execute(sql: "DELETE FROM \(table) WHERE ts < ?", arguments: [base + 2960])
+            }
+        }
+        for tracks in [day, try reader.tracks(source: .raw, from: from, to: to, metric: .cpu)] {
+            #expect(tracks.flatMap(\.slices).allSatisfy { $0.end <= sleep || $0.start >= wake })
+            for app in ["B", "C"] { #expect(abs(total(tracks, app) - total(raw, app)) < 1e-6) }
+            // The raw rule ends a quiet process 5 s after its last row, here 20 s before the last tick.
+            #expect(abs(total(tracks, "A") - total(raw, "A") - 2 * 20 * 10) < 1e-6)
+            let quiet = try #require(tracks.first { $0.pid == 11 })
+            #expect(quiet.slices.contains { $0.end == sleep } && quiet.slices.contains { $0.start == wake })
+            #expect(quiet.slices.last?.end == to)
+        }
+        let filled = try cpu()
+        #expect(filled.count == system.count)
+        #expect(abs(filled.reduce(0, +) - system.reduce(0, +)) / Double(system.count) < 0.1)
+    }
+
+    /// A bucket alone between two gaps shows its ticks from its start on.
+    @Test(arguments: [(HistorySource.minute, "minute", 60.0), (.hour, "hour", 3600)])
+    func quietProcessSkipsMissingBuckets(source: HistorySource, tier: String, width: Double) throws {
+        let r = try Rig(lastSeen: 1e9)
+        let half = Int(width / 10)
+        try r.tier("process_\(tier)", 0, cpu: 10, samples: Int(width))
+        try r.db.write { db in
+            for (bucket, ticks) in [(0, 2 * half), (1, half), (3, 1), (5, half), (6, 2 * half)] {
+                try db.execute(sql: "INSERT INTO system_\(tier)(bucket, samples) VALUES (?, ?)", arguments: [Double(bucket) * width, ticks])
+            }
+        }
+        let tracks = try HistoryReader(pool: r.pool).tracks(source: source, from: 0, to: 7 * width, metric: .cpu)
+        #expect(tracks.map(spans) == [[[0, 1.5 * width, 10], [3 * width, 3 * width + 5, 10], [5.5 * width, 7 * width, 10]]])
     }
 
     /// The size cap deletes the raw rows that the tiers hold, from the oldest on, and can stop inside a tick: 65 s before the
