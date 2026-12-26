@@ -436,7 +436,8 @@ private func recordedHour(_ base: Double, ends: [Double], asleep: Range<Double> 
         }
     }
 
-    /// No row loses recorded seconds to a gap, and nothing is held in a bucket without a tick.
+    /// No row loses recorded seconds to a gap, and nothing is held in a bucket without data: the last tick before a gap can reach
+    /// into the next bucket, which then has process rows only.
     @Test(arguments: awakePatterns) func tiersKeepWhatTheyRecordedAroundGaps(awake: [Range<Double>]) throws {
         let base = 1_800_000_000.0, end = base + 6 * 3600
         let path = NSTemporaryDirectory() + "amx-\(UUID().uuidString).sqlite"
@@ -484,8 +485,8 @@ private func recordedHour(_ base: Double, ends: [Double], asleep: Range<Double> 
             }
             #expect(lost == 0, "\(tier) rows shorter than their recorded seconds, of \(rows.count)")
             #expect(expected.allSatisfy { id, sum in slices[id, default: []].reduce(0) { $0 + $1.value * ($1.end - $1.start) } >= sum - 1e-6 })
-            let empty = stride(from: base, to: end, by: width).filter { !recorded.contains($0) }
-            #expect(!empty.isEmpty)
+            let empty = stride(from: base, to: end, by: width).filter { b in !recorded.contains(b) && !rows.contains { $0[1] == b } }
+            #expect(source == .hour || !empty.isEmpty)
             let last = recorded.max()!
             #expect(tracks.flatMap(\.slices).allSatisfy { s in !empty.contains { $0 < last && s.start < $0 + width && s.end > $0 } })
         }

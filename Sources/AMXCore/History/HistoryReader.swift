@@ -203,20 +203,22 @@ public struct HistoryReader {
             }
             // A bucket row averages alive time only, so it starts no earlier than the process, and not inside a gap.
             var rowStart = max(t, b.firstSeen)
-            if low < gaps.count, gaps[low].lowerBound <= t {
+            if low < gaps.count, gaps[low].lowerBound <= t, gaps[low].upperBound < t + tier.width {
                 rowStart = max(rowStart, gaps[low].upperBound)
                 low += 1
             }
+            // A bucket gives its seconds, not where they are: gaps and `last_seen` never cut what the row recorded.
+            let recorded = min(rowStart + covered, t + tier.width)
             let sliceStart = max(rowStart, part.from)
             let stop: Double
             if tier.isRaw && next.isFinite {
                 // Raw rows follow the rollup: a gap past the hold means the row covered one 5 s tick.
                 stop = next - t <= tier.hold ? next : t + AMX.tick
             } else if next.isFinite || (b.isOpen && pidRuns(b.pid)) {
-                stop = min(next, t + tier.hold, b.lastSeen + 60)  // last_seen is a minute's first tick
+                stop = max(recorded, min(next, t + tier.hold, b.lastSeen + 60))  // last_seen is a minute's first tick
             } else {
                 // Ends where the rollup ends it; `last_seen` is later when the last buckets have no row.
-                stop = min(max(rowStart + covered, b.lastSeen + AMX.tick), t + tier.hold)
+                stop = max(recorded, min(b.lastSeen + AMX.tick, t + tier.hold))
             }
             let sliceEnd = min(stop, part.to)
             func emit(_ from: Double, _ to: Double) {
@@ -226,7 +228,7 @@ public struct HistoryReader {
             }
             var from = sliceStart
             while low < gaps.count, gaps[low].lowerBound < sliceEnd {
-                emit(from, gaps[low].lowerBound)
+                emit(from, min(max(gaps[low].lowerBound, recorded), sliceEnd))
                 from = max(from, gaps[low].upperBound)
                 low += 1
             }
