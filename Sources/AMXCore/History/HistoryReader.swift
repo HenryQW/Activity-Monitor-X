@@ -115,6 +115,15 @@ public struct HistoryReader {
     private struct Tier {
         let table: String, time: String, hold: Double
         let isRaw: Bool
+
+        static let raw = Tier(table: "process_samples", time: "ts", hold: 65, isRaw: true)
+        static let minute = Tier(table: "process_minute", time: "bucket", hold: 3660, isRaw: false)
+        static let hour = Tier(table: "process_hour", time: "bucket", hold: 90_000, isRaw: false)
+    }
+
+    /// The part [from, to) of a read, from one tier.
+    private struct Part {
+        let tier: Tier, from: Double, to: Double
     }
 
     public func tracks(source: HistorySource, from start: Double, to end: Double, metric: Metric) throws -> [ProcessTrack] {
@@ -129,21 +138,17 @@ public struct HistoryReader {
     /// Reads the processes and their slices and stores neither. `process` gets each process once, without slices, and
     /// returns the caller's index for it, or nil to get none of its slices. `slice` then gets each slice with that index:
     /// in time order for one process, mixed between processes. Returns the earliest slice start over all processes, the
-    /// skipped ones too; nil when no process has data.
+    /// skipped ones too; nil when no process has data. Minute rows fill a raw window before `rawStart`.
     @discardableResult
     func stream(source: HistorySource, from start: Double, to end: Double, metric: Metric,
                 process: (ProcessTrack) -> Int?, slice: (Int, Slice) -> Void) throws -> Double? {
         let tier: Tier
         switch source {
         case .live: preconditionFailure("live range is served over XPC, not the database")
-        case .raw: tier = Tier(table: "process_samples", time: "ts", hold: 65, isRaw: true)
-        case .minute: tier = Tier(table: "process_minute", time: "bucket", hold: 3660, isRaw: false)
-        case .hour: tier = Tier(table: "process_hour", time: "bucket", hold: 90_000, isRaw: false)
+        case .raw: tier = .raw
+        case .minute: tier = .minute
+        case .hour: tier = .hour
         }
-        let suffix = tier.isRaw ? "" : "_avg"
-        let value = metric == .score
-            ? "0.5 * IFNULL(t.cpu\(suffix), 0) / \(device.cores) + 50.0 * IFNULL(t.mem\(suffix), 0) / \(device.memory)"
-            : metric.columns.map { "IFNULL(t.\($0)\(suffix), 0)" }.joined(separator: " + ")
         // A slice reaching `start` needs `last_seen + 60 > start`, and a slice before `end` needs `first_seen < end`,
         // so other processes are skipped. An open process was last seen in the writer's last minute.
         let metaSQL = """
@@ -151,14 +156,6 @@ public struct HistoryReader {
                    \(Schema.lastSeenSQL), path,
                    bundle_id, team_id, uid, last_seen = 9e999
             FROM processes WHERE last_seen > ? AND first_seen < ?
-            """
-        // In time order the key serves the order and each process folds its rows as they come:
-        // no join and no sort over the (up to ~900k) rows.
-        let sql = """
-            SELECT t.process_id, t.\(tier.time), \(value), \(tier.isRaw ? "\(AMX.tick)" : "t.samples")
-            FROM \(tier.table) t
-            WHERE t.\(tier.time) >= ? AND t.\(tier.time) < ?
-            ORDER BY t.\(tier.time)
             """
         struct Builder {
             let index: Int?
@@ -168,11 +165,12 @@ public struct HistoryReader {
             var last: (t: Double, v: Double, covered: Double)?
         }
         var first: Double?
-        func close(_ b: Builder, next: Double) {
-            guard let (t, v, covered) = b.last, t < end else { return }
+        func close(_ b: Builder, next: Double, in part: Part) {
+            let tier = part.tier
+            guard let (t, v, covered) = b.last, t < part.to else { return }
             // A bucket row averages alive time only, so it starts no earlier than the process.
             let rowStart = max(t, b.firstSeen)
-            let sliceStart = max(rowStart, start)
+            let sliceStart = max(rowStart, part.from)
             let stop: Double
             if tier.isRaw && next.isFinite {
                 // Raw rows follow the rollup: a gap past the hold means the row covered one 5 s tick.
@@ -183,7 +181,7 @@ public struct HistoryReader {
                 // Ends where the rollup ends it; `last_seen` is later when the last buckets have no row.
                 stop = min(max(rowStart + covered, b.lastSeen + AMX.tick), t + tier.hold)
             }
-            let sliceEnd = min(stop, end)
+            let sliceEnd = min(stop, part.to)
             guard sliceStart < sliceEnd else { return }
             first = min(first ?? sliceStart, sliceStart)
             if let index = b.index { slice(index, Slice(start: sliceStart, end: sliceEnd, value: v)) }
@@ -191,6 +189,11 @@ public struct HistoryReader {
         // Stream with positional access: name-based Row copies dominated the 90-day query.
         var builders: [Builder] = []
         try pool.read { db in
+            var parts = [Part(tier: tier, from: start, to: end)]
+            if tier.isRaw, let join = try Self.rawStart(db), join > start {
+                parts = [Part(tier: .minute, from: start, to: min(join, end))]
+                if join < end { parts.append(Part(tier: .raw, from: join, to: end)) }
+            }
             var slot: [Int64: Int] = [:], known: Set<ProcessFacts> = []
             let metas = try Row.fetchCursor(db, sql: metaSQL, arguments: [start - 60, end])
             while let r = try metas.next() {
@@ -201,16 +204,33 @@ public struct HistoryReader {
                 let track = ProcessTrack(processID: id, pid: r[1], startTime: r[2], lastSeen: r[7], slices: [], facts: facts)
                 builders.append(Builder(index: process(track), pid: track.pid, isOpen: r[12], firstSeen: r[6], lastSeen: track.lastSeen))
             }
-            // A raw row just past the window starts no slice, but shows that the row before it is not the last one.
-            let rows = try Row.fetchCursor(db, sql: sql, arguments: [start - tier.hold, tier.isRaw ? end + tier.hold : end])
-            while let r = try rows.next() {
-                guard let i = slot[r[0]] else { continue }
-                let t: Double = r[1]
-                close(builders[i], next: t)
-                builders[i].last = (t, r[2], r[3])
+            for part in parts {
+                let tier = part.tier, suffix = tier.isRaw ? "" : "_avg"
+                let value = metric == .score
+                    ? "0.5 * IFNULL(t.cpu\(suffix), 0) / \(device.cores) + 50.0 * IFNULL(t.mem\(suffix), 0) / \(device.memory)"
+                    : metric.columns.map { "IFNULL(t.\($0)\(suffix), 0)" }.joined(separator: " + ")
+                // In time order the key serves the order and each process folds its rows as they come:
+                // no join and no sort over the (up to ~900k) rows.
+                let sql = """
+                    SELECT t.process_id, t.\(tier.time), \(value), \(tier.isRaw ? "\(AMX.tick)" : "t.samples")
+                    FROM \(tier.table) t
+                    WHERE t.\(tier.time) >= ? AND t.\(tier.time) < ?
+                    ORDER BY t.\(tier.time)
+                    """
+                // A raw row just past the window starts no slice, but shows that the row before it is not the last one.
+                let rows = try Row.fetchCursor(db, sql: sql, arguments: [part.from - tier.hold, tier.isRaw ? part.to + tier.hold : part.to])
+                while let r = try rows.next() {
+                    guard let i = slot[r[0]] else { continue }
+                    let t: Double = r[1]
+                    close(builders[i], next: t, in: part)
+                    builders[i].last = (t, r[2], r[3])
+                }
+                for i in builders.indices {
+                    close(builders[i], next: .infinity, in: part)
+                    builders[i].last = nil
+                }
             }
         }
-        for b in builders { close(b, next: .infinity) }
         return first
     }
 }
@@ -282,7 +302,22 @@ extension HistoryReader {
         try pool.read { try MetaRecord.fetchOne($0, key: "hour_watermark")?.value ?? 0 }
     }
 
-    /// System tiers are dense, so each chart bucket averages the rows inside it; empty buckets are omitted.
+    /// The time from which the raw rows hold every process, when older ones are deleted (the size cap, D102); the minute tier
+    /// holds the time before it. nil when nothing was deleted: the raw rows begin where the recording did.
+    public func rawStart() throws -> Double? { try pool.read { try Self.rawStart($0) } }
+
+    private static func rawStart(_ db: Database) throws -> Double? {
+        guard let processes = try Double.fetchOne(db, sql: "SELECT MIN(ts) FROM process_samples"),
+              let system = try Double.fetchOne(db, sql: "SELECT MIN(ts) FROM system_samples") else { return nil }
+        let minute = (max(processes, system) / 60).rounded(.down) * 60
+        guard try Bool.fetchOne(db, sql: "SELECT EXISTS(SELECT 1 FROM system_minute WHERE bucket < ?)", arguments: [minute])!
+        else { return nil }
+        // The oldest tick can be incomplete. The minute after it has a row of each live process, which reaches the minute that follows.
+        return min(minute + 120, try MetaRecord.fetchOne(db, key: "minute_watermark")?.value ?? 0)
+    }
+
+    /// System tiers are dense, so each chart bucket averages the rows inside it; empty buckets are omitted. Minute rows fill a
+    /// raw window before `rawStart`.
     public func system(source: HistorySource, from start: Double, to end: Double, bucket: Double) throws -> [SystemPoint] {
         let table: String, time: String, cpu: String, mem: String, swap: String, pressure: String, thermal: String
         switch source {
@@ -296,7 +331,7 @@ extension HistoryReader {
                 ("bucket", "cpu_avg", "mem_used_avg", "swap_used_max", "pressure_level_max", "thermal_state_max")
         }
         let suffix = source == .raw ? "" : "_avg"
-        let sql = """
+        func sql(from table: String) -> String { """
             SELECT CAST((\(time) - ?1) / ?3 AS INTEGER) AS b,
                    AVG(\(cpu)) AS cpu, AVG(\(mem)) AS mem, MAX(\(swap)) AS swap, MAX(\(pressure)) AS pressure, MAX(\(thermal)) AS thermal,
                    AVG(disk_r\(suffix)) AS diskR, AVG(disk_w\(suffix)) AS diskW, AVG(disk_iops\(suffix)) AS diskIOPS,
@@ -307,9 +342,22 @@ extension HistoryReader {
                    AVG(temp_cpu\(suffix)) AS tempCPU, AVG(temp_gpu\(suffix)) AS tempGPU
             FROM \(table) WHERE \(time) >= ?1 AND \(time) < ?2
             GROUP BY b ORDER BY b
-            """
+            """ }
         return try pool.read { db in
-            try Row.fetchAll(db, sql: sql, arguments: [start, end, bucket]).map {
+            var from = table, arguments: StatementArguments = [start, end, bucket]
+            if source == .raw, let join = try Self.rawStart(db), join > start {
+                // A minute row counts as its 12 ticks, so each chart bucket has a point and each point the same weight.
+                let ticks = stride(from: 0, to: 60, by: 5).map { "(\($0))" }.joined(separator: ", ")
+                let averages = Schema.sysMetrics.map { $0 + (Schema.maxOnly.contains($0) || $0 == "swap_used" ? "_max" : "_avg") }
+                from = """
+                    (SELECT ts, \(Schema.sysMetrics.joined(separator: ", ")) FROM system_samples WHERE ts >= ?4 AND ts < ?2
+                     UNION ALL
+                     SELECT bucket + tick.column1, \(averages.joined(separator: ", ")) FROM system_minute, (VALUES \(ticks)) AS tick
+                     WHERE bucket > ?1 - 60 AND bucket < ?4)
+                    """
+                arguments += [join]
+            }
+            return try Row.fetchAll(db, sql: sql(from: from), arguments: arguments).map {
                 SystemPoint(bucket: start + Double($0["b"] as Int) * bucket,
                             cpu: $0["cpu"] ?? 0, memUsed: $0["mem"] ?? 0, swapUsed: $0["swap"] ?? 0,
                             pressureLevel: $0["pressure"] ?? 0, thermalState: $0["thermal"] ?? 0,

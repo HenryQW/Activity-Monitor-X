@@ -10,7 +10,8 @@ enum AgentHistory {
         from in the output is where recording began when that is later than the requested start.
         """
     private static let buckets = """
-        Bucket size follows the requested span (at most 120 buckets), so a long span on a short history gives few, wide buckets.
+        Bucket size follows the requested span (at most 120 buckets), so a long span on a short history gives few, wide buckets. \
+        Older parts of a short window can be 1-minute averages, also where the bucket is smaller.
         """
 
     struct App: Encodable {

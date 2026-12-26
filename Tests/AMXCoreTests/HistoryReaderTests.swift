@@ -395,6 +395,22 @@ private func recordedHour(_ base: Double, ends: [Double]) throws -> (db: Databas
         #expect(abs(mean(filled.system) - mean(whole.system)) < 1e-6)
     }
 
+    @Test func rawStartIsNilWhereRecordingBegan() throws {
+        let r = try Rig(lastSeen: 1e9)
+        let reader = HistoryReader(pool: r.pool)
+        try r.raw(90, cpu: 1)
+        try r.db.write {
+            try $0.execute(sql: """
+                INSERT INTO system_samples(ts) VALUES (90);
+                INSERT INTO system_minute(bucket, samples) VALUES (60, 6);
+                INSERT OR REPLACE INTO meta(key, value) VALUES ('minute_watermark', 600);
+                """)
+        }
+        #expect(try reader.rawStart() == nil)
+        try r.db.write { try $0.execute(sql: "INSERT INTO system_minute(bucket, samples) VALUES (0, 12)") }
+        #expect(try reader.rawStart() == 180)
+    }
+
     @Test func tracksCarryLastSeen() throws {
         let r = try Rig(lastSeen: 100)
         try r.raw(0, cpu: 10)

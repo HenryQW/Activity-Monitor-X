@@ -707,3 +707,10 @@ The user was asleep from 02:37. For each decision: the goal, the options, my rec
 - **Call:** A. The helper writes a row for each live process at the first tick of a minute, else only on a change, so only the last row has an unknown end. On one Mac, a row at 20 % or more has its next row one tick later in 99.6 % or more of the cases, so a missing one means that the process ended. All tiers now end it the same way. B and C stay guesses, and D needs a new helper.
 - **Last minute:** a process that ended in the helper's last minute is still open in the database, so an open process keeps its value only while its pid runs. A pid reused within that minute keeps the value too long, as before.
 - **Cost if wrong:** a quiet process loses up to 55 s of its last minute, as in the rollup; `HistoryReader.stream` only, no stored data changes.
+
+## D102: 1H is always a full hour, and an impossible disk rate counts as 0 (user goal)
+
+- **Goal (user):** an impossible disk speed, and a 1H view that is not full. At the size cap the helper deletes the 5 s rows first, up to the last full hour, so directly after an hour rolls only 1 to 2 min of them are left.
+- **Options for 1H:** A, the reader fills the window from the minute rows; B, the cap deletes other data before the 5 s rows; C, a larger cap; D, keep the 5 s rows for one more hour.
+- **Call:** A. It changes the app and the CLI only, and no other history gets shorter. Each deleted 5 s row is already in the minute tier. The oldest tick that is left can be incomplete, so the 5 s rows start at the second whole minute after it. The totals stay the same.
+- **Cost if wrong:** `HistoryReader.rawStart` and its two callers; no stored data changes. In the filled part, a peak is a peak of 1-minute averages.
