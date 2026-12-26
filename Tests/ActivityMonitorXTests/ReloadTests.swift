@@ -124,6 +124,13 @@ import Testing
         let rank = try #require(live.rank(of: app))
         #expect(rank.peak == 90)
         #expect(abs(rank.average - 42) < 4)
+
+        // The window closes in Live: its task ends, and its data goes.
+        history.range = .live
+        let window = Task { await live.run() }
+        window.cancel()
+        await window.value
+        #expect(live.state == .loading && live.stacked.isEmpty && live.ranking.isEmpty && live.rank(of: app) == nil)
     }
 
     private var isEmpty: Bool {

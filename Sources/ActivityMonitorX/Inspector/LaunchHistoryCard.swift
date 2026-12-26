@@ -22,7 +22,8 @@ struct LaunchHistoryCard: View {
         let app: String
         let range: HistoryRange
         let custom: ClosedRange<Double>?
-        let span: ClosedRange<Double>?
+        /// Not its start: a reload cuts that when the range moves past it, and the rows stay open.
+        let spanEnd: Double?
     }
 
     /// The rows shown for `key`, and the next click's rows and the rows left after the shown ones; nil when all show.
@@ -115,7 +116,7 @@ struct LaunchHistoryCard: View {
             if launches.isEmpty {
                 Text("No process started or quit in this range").foregroundStyle(.secondary)
             } else {
-                let key = ListKey(app: app.key, range: history.range, custom: history.custom, span: history.span)
+                let key = ListKey(app: app.key, range: history.range, custom: history.custom, spanEnd: history.span?.upperBound)
                 let (shown, next) = Self.listPage(_shown.wrappedValue, key: key, total: launches.count)
                 LaunchRows(launches: launches.prefix(shown), format: format)
                 if let (more, left) = next {

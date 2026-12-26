@@ -32,6 +32,8 @@ final class LiveModel {
     private var rankedAt = -Double.infinity
     private var generation = 0
     private var failures = 0
+    /// Counts the runs of `run()`; the last one owns the data.
+    @ObservationIgnored private var visit = 0
 
     init(history: HistoryModel, selection: Selection, client: DaemonClient = DaemonClient()) {
         self.history = history
@@ -47,6 +49,8 @@ final class LiveModel {
     /// shows app data or Energy's app inspector (a System screen reads its own data and must not wake amxd every second). Each
     /// visit to Live, and each return to the screen, starts afresh, so the backfill covers the time away.
     func run() async {
+        visit += 1
+        let visit = visit
         while history.range == .live && !Task.isCancelled {
             let appData = !selection.isSystem || selection.sidebar == .energy && selection.inspectorShown && selection.app != nil
             let polling = appData && MainWindowRef.windowShown
@@ -61,9 +65,14 @@ final class LiveModel {
         }
         // A later visit starts from its own data, not this visit's. A visit that started while this one finished its last
         // poll owns the data now.
-        guard history.range != .live else { return }
+        guard visit == self.visit else { return }
         live = LiveTracks(metric: history.metric)
         (state, lostAt) = (.loading, nil)
+        // Still Live: the window closed, and nothing fades from what was drawn.
+        guard history.range == .live else { return }
+        (generation, rankedAt) = (generation + 1, -.infinity)
+        (tracks, hidden, otherCache) = ([], [], nil)
+        (stacked, ranking, sparklines) = ([], [], [:])
     }
 
     /// Hides data of the old metric or filter and rebuilds at once; a new metric first loads its backfill.
@@ -109,7 +118,10 @@ final class LiveModel {
 
     func take(_ snapshot: LiveSnapshot, drawNow: Bool = false) async {
         // The daemon repeats its latest snapshot for up to 3 s.
-        guard snapshot.ts > (live.latest ?? -.infinity) else { return }
+        guard snapshot.ts > (live.latest ?? -.infinity) else {
+            if drawNow { await rebuild() }
+            return
+        }
         let first = live.latest == nil
         if first { live = LiveTracks(metric: history.metric) }
         live.append(snapshot)
