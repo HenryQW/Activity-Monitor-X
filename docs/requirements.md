@@ -177,3 +177,4 @@ Rules:
 - **DAT-8** (user) The loaded history, and the data of Live, go when the window closes, and load again when it opens (a spinner shows until then). Alerts, notifications and the menu bar item work with the window closed (D100).
 - **DAT-9** (user) The last recorded value of an ended process counts for the time that the helper recorded, not to the end of its minute. A live process that does not change keeps its value. The sum of the apps can be below the Mac's CPU, because the CPU of a process between two ticks is not recorded (D101).
 - **DAT-10** (user) 1H, and each other window that reads the 5 s rows, is full: where the size cap deleted the 5 s rows, the 1-minute averages fill it (D102).
+- **DAT-11** (user) A stored write rate of a process of 1 TB/s or more counts as 0: it is a counter error of an older helper (D102).

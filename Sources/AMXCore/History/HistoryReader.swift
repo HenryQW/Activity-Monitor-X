@@ -206,9 +206,13 @@ public struct HistoryReader {
             }
             for part in parts {
                 let tier = part.tier, suffix = tier.isRaw ? "" : "_avg"
+                // An older helper could store 2^64 written bytes in one tick: a rate of 1 TB/s or more counts as 0.
+                func column(_ name: String) -> String {
+                    name == "disk_w" ? "IIF(t.disk_w\(suffix) < 1e12, t.disk_w\(suffix), 0)" : "IFNULL(t.\(name)\(suffix), 0)"
+                }
                 let value = metric == .score
                     ? "0.5 * IFNULL(t.cpu\(suffix), 0) / \(device.cores) + 50.0 * IFNULL(t.mem\(suffix), 0) / \(device.memory)"
-                    : metric.columns.map { "IFNULL(t.\($0)\(suffix), 0)" }.joined(separator: " + ")
+                    : metric.columns.map(column).joined(separator: " + ")
                 // In time order the key serves the order and each process folds its rows as they come:
                 // no join and no sort over the (up to ~900k) rows.
                 let sql = """
