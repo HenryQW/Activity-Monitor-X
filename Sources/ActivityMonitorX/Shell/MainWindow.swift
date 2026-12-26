@@ -191,8 +191,8 @@ struct MainWindow: View {
         .alert("Cannot Delete Group",
                isPresented: Binding(get: { _deleteError.wrappedValue != nil }, set: { if !$0 { _deleteError.wrappedValue = nil } }),
                presenting: _deleteError.wrappedValue) { _ in } message: { Text($0) }
-        // Hardware and Calendar read none of the loaded history: it does not reload under them, also at launch.
-        .onChange(of: appSelection.sidebar, initial: true) { _, item in history.paused = item == .hardware || item == .calendar }
+        // Where nothing reads the loaded history, it does not reload.
+        .onChange(of: readsHistory, initial: true) { _, reads in history.paused = !reads }
         .onChange(of: appSelection.sidebar) { old, item in
             if case .pinned(let app) = item { appSelection.app = app }
             scope(item)
@@ -227,6 +227,16 @@ struct MainWindow: View {
             history.range = preferences.startRange
         }
         .onAppear { appSelection.openMain = { [openWindow] in openWindow(id: "main"); NSApp.activate() } }
+    }
+
+    /// Hardware and Calendar read none of the loaded history; Alerts and Disk's Space only in the inspector.
+    private var readsHistory: Bool {
+        switch appSelection.sidebar {
+        case .hardware, .calendar: false
+        case .alerts: appSelection.inspectorShown
+        case .disk: !appSelection.showsSpace || appSelection.inspectorShown
+        default: true
+        }
     }
 
     /// A group is shown by its Score; Apps never shows Score, so leaving a group resets it to CPU.

@@ -167,8 +167,8 @@ final class HistoryModel {
     private var requestedAt = 0.0
     private var spanGeneration = 0
     private var loading: Task<Void, Never>?
-    /// True on screens that read none of the loaded history (Hardware, Calendar): the interval reload waits. Leaving such a
-    /// screen reloads at once when the data is older than the range's reload interval.
+    /// True while nothing on the screen reads the loaded history (`MainWindow.readsHistory`): the interval reload waits.
+    /// When something reads it again, it reloads at once if the data is older than the range's reload interval.
     @ObservationIgnored var paused = false {
         didSet { if !paused, oldValue, isStale { reload() } }
     }
