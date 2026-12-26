@@ -171,8 +171,8 @@ Rules:
 - **DAT-2** When nettop's sample times of two blocks are not 2.5 to 10 s apart (a DST change, a clock step), that tick gets no network rates and stores 0, as when nettop stalls.
 - **DAT-3** A `groups.json` that is a symbolic link stays a link when groups are saved: the save writes to its target.
 - **DAT-4** (user) A range that ends now loads again by itself while the window shows: 1H every 15 s, 24H every 2 min, 7D and longer when a new hour is complete (about 3 min after the hour). A new range, metric or group, and Quit on a process, load at once; after a sleep the next check (15 s) does (D100).
-- **DAT-10** (user) 1H, and each other window that reads the 5 s rows, is full: where the size cap deleted the 5 s rows, the 1-minute averages fill it, and the hint and the hover say so (D103).
-- **DAT-11** (user) A stored write rate of a process of 1 TB/s or more counts as 0: it is a counter error of an older helper (D103).
+- **DAT-10** (user) 1H, and each other window that reads the 5 s rows, is full: where the size cap deleted the 5 s rows, the 1-minute averages fill it, and the hint and the hover say so (D103). Time when the Mac slept or the helper was stopped stays empty in each range, when it leaves a whole minute (at 7D and longer, a whole hour) without a tick.
+- **DAT-11** (user) A stored write rate of a process of 1 TB/s or more counts as 0: it is a counter error of the helper (D103).
 - **DAT-5** An alert or a Calendar time that is newer than the loaded data loads the range again when it opens in Apps, so its mark and its apps show (D100).
 - **DAT-6** When a reload moves the range past a part of the selected span, the span keeps the part inside the range; a span outside it is cleared, and the whole range shows (D100).
 - **DAT-7** (user) Live draws every 2 s; the Apps table ranks every 6 s. Each second the helper samples still counts in the averages, sums and peaks, and the chart keeps its 1 s points. The Disk screen reads its own rates every 2 s: each point is the mean since the point before, so no byte or operation is lost (D100).

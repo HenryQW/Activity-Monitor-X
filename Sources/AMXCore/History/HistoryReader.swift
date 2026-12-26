@@ -113,17 +113,43 @@ public struct HistoryReader {
     public static func isRunning(_ pid: Int32) -> Bool { kill(pid, 0) == 0 || errno == EPERM }
 
     private struct Tier {
-        let table: String, time: String, hold: Double
-        let isRaw: Bool
+        let table: String, system: String, time: String, width: Double, hold: Double
+        var isRaw: Bool { width == AMX.tick }
 
-        static let raw = Tier(table: "process_samples", time: "ts", hold: 65, isRaw: true)
-        static let minute = Tier(table: "process_minute", time: "bucket", hold: 3660, isRaw: false)
-        static let hour = Tier(table: "process_hour", time: "bucket", hold: 90_000, isRaw: false)
+        static let raw = Tier(table: "process_samples", system: "system_samples", time: "ts", width: AMX.tick, hold: 65)
+        static let minute = Tier(table: "process_minute", system: "system_minute", time: "bucket", width: 60, hold: 3660)
+        static let hour = Tier(table: "process_hour", system: "system_hour", time: "bucket", width: 3600, hold: 90_000)
     }
 
     /// The part [from, to) of a read, from one tier.
     private struct Part {
         let tier: Tier, from: Double, to: Double
+    }
+
+    /// Where a dense system tier has no bucket, the Mac slept or the helper was stopped (D103). The bucket before is alive from its
+    /// start, the one after up to its end: for its longest process row (at least its ticks less one), or its ticks with no row.
+    // shortcut: a sleep that leaves no whole bucket empty is not seen, compare `samples` of neighbours if that shows.
+    private static func gaps(_ db: Database, _ tier: Tier, from: Double, to: Double) throws -> [Range<Double>] {
+        func alive(_ bucket: String, _ ticks: String) -> String {
+            "MIN(\(tier.width), MAX((\(ticks) - 1) * \(AMX.tick), IFNULL((SELECT MAX(samples) FROM \(tier.table) WHERE bucket = \(bucket)), \(ticks) * \(AMX.tick))))"
+        }
+        var gaps: [Range<Double>] = [], before: Double?
+        let rows = try Row.fetchCursor(db, sql: """
+            SELECT b, next, \(alive("b", "n")), \(alive("next", "nextN"))
+            FROM (SELECT bucket AS b, samples AS n, LEAD(bucket) OVER w AS next, LEAD(samples) OVER w AS nextN FROM \(tier.system)
+                  WHERE bucket >= IFNULL((SELECT MAX(bucket) FROM \(tier.system) WHERE bucket <= ?1), ?1)
+                    AND bucket <= IFNULL((SELECT MIN(bucket) FROM \(tier.system) WHERE bucket >= ?2), ?2)
+                  WINDOW w AS (ORDER BY bucket))
+            WHERE next > b + \(tier.width) ORDER BY b
+            """, arguments: [from, to])
+        while let r = try rows.next() {
+            let bucket: Double = r[0], next: Double = r[1], start = bucket + (r[2] as Double)
+            // A bucket alone between two gaps: its ticks could be anywhere, so count them from its start.
+            if bucket == before { gaps[gaps.count - 1] = gaps[gaps.count - 1].lowerBound..<bucket }
+            gaps.append(start..<(next + tier.width - (r[3] as Double)))
+            before = next
+        }
+        return gaps
     }
 
     public func tracks(source: HistorySource, from start: Double, to end: Double, metric: Metric) throws -> [ProcessTrack] {
@@ -165,11 +191,22 @@ public struct HistoryReader {
             var last: (t: Double, v: Double, covered: Double)?
         }
         var first: Double?
+        /// The times without a tick in the part, in order; empty for raw rows, which end by the raw rule.
+        var gaps: [Range<Double>] = []
         func close(_ b: Builder, next: Double, in part: Part) {
             let tier = part.tier
             guard let (t, v, covered) = b.last, t < part.to else { return }
-            // A bucket row averages alive time only, so it starts no earlier than the process.
-            let rowStart = max(t, b.firstSeen)
+            var low = 0, high = gaps.count
+            while low < high {
+                let middle = (low + high) / 2
+                if gaps[middle].upperBound > t { high = middle } else { low = middle + 1 }
+            }
+            // A bucket row averages alive time only, so it starts no earlier than the process, and not inside a gap.
+            var rowStart = max(t, b.firstSeen)
+            if low < gaps.count, gaps[low].lowerBound <= t {
+                rowStart = max(rowStart, gaps[low].upperBound)
+                low += 1
+            }
             let sliceStart = max(rowStart, part.from)
             let stop: Double
             if tier.isRaw && next.isFinite {
@@ -182,9 +219,18 @@ public struct HistoryReader {
                 stop = min(max(rowStart + covered, b.lastSeen + AMX.tick), t + tier.hold)
             }
             let sliceEnd = min(stop, part.to)
-            guard sliceStart < sliceEnd else { return }
-            first = min(first ?? sliceStart, sliceStart)
-            if let index = b.index { slice(index, Slice(start: sliceStart, end: sliceEnd, value: v)) }
+            func emit(_ from: Double, _ to: Double) {
+                guard from < to else { return }
+                first = min(first ?? from, from)
+                if let index = b.index { slice(index, Slice(start: from, end: to, value: v)) }
+            }
+            var from = sliceStart
+            while low < gaps.count, gaps[low].lowerBound < sliceEnd {
+                emit(from, gaps[low].lowerBound)
+                from = max(from, gaps[low].upperBound)
+                low += 1
+            }
+            emit(from, sliceEnd)
         }
         // Stream with positional access: name-based Row copies dominated the 90-day query.
         var builders: [Builder] = []
@@ -206,7 +252,8 @@ public struct HistoryReader {
             }
             for part in parts {
                 let tier = part.tier, suffix = tier.isRaw ? "" : "_avg"
-                // An older helper could store 2^64 written bytes in one tick: a rate of 1 TB/s or more counts as 0.
+                gaps = tier.isRaw ? [] : try Self.gaps(db, tier, from: part.from - tier.hold, to: part.to)
+                // Stored rows can hold a wrapped write counter (2^64 bytes in one tick): 1 TB/s or more counts as 0.
                 func column(_ name: String) -> String {
                     name == "disk_w" ? "IIF(t.disk_w\(suffix) < 1e12, t.disk_w\(suffix), 0)" : "IFNULL(t.\(name)\(suffix), 0)"
                 }
@@ -350,14 +397,17 @@ extension HistoryReader {
         return try pool.read { db in
             var from = table, arguments: StatementArguments = [start, end, bucket]
             if source == .raw, let join = try Self.rawStart(db), join > start {
-                // A minute row counts as its 12 ticks, so each chart bucket has a point and each point the same weight.
+                // A minute row counts as its 12 ticks, less those with their middle in a gap, so each chart bucket has
+                // a point and each point the same weight.
+                let awake = try Self.gaps(db, .minute, from: start - 60, to: join)
+                    .map { " AND NOT (bucket + tick.column1 + 2.5 >= \($0.lowerBound) AND bucket + tick.column1 + 2.5 < \($0.upperBound))" }.joined()
                 let ticks = stride(from: 0, to: 60, by: 5).map { "(\($0))" }.joined(separator: ", ")
                 let averages = Schema.sysMetrics.map { $0 + (Schema.maxOnly.contains($0) || $0 == "swap_used" ? "_max" : "_avg") }
                 from = """
                     (SELECT ts, \(Schema.sysMetrics.joined(separator: ", ")) FROM system_samples WHERE ts >= ?4 AND ts < ?2
                      UNION ALL
                      SELECT bucket + tick.column1, \(averages.joined(separator: ", ")) FROM system_minute, (VALUES \(ticks)) AS tick
-                     WHERE bucket > ?1 - 60 AND bucket < ?4)
+                     WHERE bucket > ?1 - 60 AND bucket < ?4\(awake))
                     """
                 arguments += [join]
             }

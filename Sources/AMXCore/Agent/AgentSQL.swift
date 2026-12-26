@@ -63,7 +63,7 @@ public enum AgentSQL {
         process_minute and process_hour(bucket, process_id, samples, and <metric>_avg, <metric>_max for each of \
         \(metrics)). Process rows are sparse: a missing row means the last value held, but the \
         last row of an ended process covers one 5 s tick in process_samples, and samples seconds or until 5 s after last_seen, the later, \
-        in process_minute and process_hour. \
+        in process_minute and process_hour. No value holds over a time without system_minute rows: the Mac slept or the helper was stopped. \
         system_samples(ts, \(Schema.sysMetrics.joined(separator: ", "))); system_minute and system_hour(bucket, \
         samples, <metric>_avg and <metric>_max; \(Schema.maxOnly.sorted().joined(separator: " and ")) have _max only). \
         events(id, ts, kind, severity, process_id, rule, message, value). \
@@ -71,7 +71,7 @@ public enum AgentSQL {
         minute, plus app (app_name, else name) and app_key (app_path, else name). v_raw, v_minute and v_hour are \
         process_samples, process_minute and process_hour rows plus pid, name, app, app_key, bundle_id, team_id. \
         Units: process cpu % of one core, system cpu % of all cores; mem, mem_used, mem_compressed, swap_used bytes; \
-        disk_r, disk_w, net_in, net_out bytes/s (a process disk_w of 1e12 or more is a counter error of an older helper: count it as 0); energy energy impact; gpu % GPU; disk_iops ops/s; \
+        disk_r, disk_w, net_in, net_out bytes/s (a process disk_w of 1e12 or more is a counter error of the helper: count it as 0); energy energy impact; gpu % GPU; disk_iops ops/s; \
         disk_lat_ms ms per operation; disk_util % busy of the busiest disk; disk_free bytes free on the startup volume, purgeable not included.
         """,
         schema: AgentTools.schema([#""sql":{"type":"string"}"#], required: ["sql"])

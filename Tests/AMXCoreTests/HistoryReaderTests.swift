@@ -355,8 +355,8 @@ private func recordedHour(_ base: Double, ends: [Double], asleep: Range<Double> 
         }
     }
 
-    /// 12 min without a tick, from the 5th tick of a minute to the 6th place of another one. Of the long processes, one ends
-    /// with its first tick after it.
+    /// 12 min without a tick, from the 5th tick of a minute to the 6th place of another one. One long process of each
+    /// kind ends at the first tick after the sleep.
     @Test func sleepStaysEmptyInMinuteRows() throws {
         let base = 1_800_000_000.0, from = base + 60, to = base + 3600
         let (sleep, wake) = (base + 1227, base + 1947)
@@ -375,7 +375,7 @@ private func recordedHour(_ base: Double, ends: [Double], asleep: Range<Double> 
         for tracks in [day, try reader.tracks(source: .raw, from: from, to: to, metric: .cpu)] {
             #expect(tracks.flatMap(\.slices).allSatisfy { $0.end <= sleep || $0.start >= wake })
             for app in ["B", "C"] { #expect(abs(total(tracks, app) - total(raw, app)) < 1e-6) }
-            // The raw rule ends a quiet process 5 s after its last row, here 20 s before the last tick.
+            // The raw rule ends a quiet process 5 s after its last row, which is 20 s before the last tick here.
             #expect(abs(total(tracks, "A") - total(raw, "A") - 2 * 20 * 10) < 1e-6)
             let quiet = try #require(tracks.first { $0.pid == 11 })
             #expect(quiet.slices.contains { $0.end == sleep } && quiet.slices.contains { $0.start == wake })
