@@ -21,10 +21,14 @@ public final class ProcessSampler {
         let valid = wall > 0 && wall <= 60
         var samples: [ProcessSample] = []
         var new: [RawProcess] = []
+        var next: [ProcessIdentity: RawProcess] = [:]
         var nextGPU: [ProcessIdentity: UInt64] = [:]
 
-        for cur in raw {
+        for var cur in raw {
             let id = cur.identity
+            // The kernel computes written bytes as total minus read without a lock, so they can be below zero for a moment.
+            if Int64(bitPattern: cur.diskWritten) < 0 { cur.diskWritten = previous[id]?.diskWritten ?? 0 }
+            next[id] = cur
             let gpuNow = gpuNanos[id.pid]
             if let gpuNow { nextGPU[id] = gpuNow }
             var cpu = 0.0, diskR = 0.0, diskW = 0.0, energy = 0.0, gpu = 0.0
@@ -46,7 +50,7 @@ public final class ProcessSampler {
                                          energy: energy, gpu: gpu, netIn: 0, netOut: 0))
         }
 
-        previous = Dictionary(raw.map { ($0.identity, $0) }, uniquingKeysWith: { $1 })
+        previous = next
         previousGPU = nextGPU
         previousUptime = uptime
         return (samples, new)

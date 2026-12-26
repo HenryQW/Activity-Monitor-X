@@ -169,6 +169,7 @@ Rules:
 
 - **DAT-1** After a forward clock step of over 1 h that `amxd` sees while it runs (wall time against a clock that counts sleep), no history is deleted by age for 24 h; the size cap still runs. Inside the 24 h, a second forward step, or a clock that goes below the time of the step (one step back or many small ones), starts them again, unless the clock is back within 1 h of the true time: then age deletes resume. A wrong clock at start, and a clock set back while `amxd` is not running, are not covered (D97).
 - **DAT-2** When nettop's sample times of two blocks are not 2.5 to 10 s apart (a DST change, a clock step), that tick gets no network rates and stores 0, as when nettop stalls.
+- **DAT-12** The helper divides each process rate by the time between the two reads of that process, so a slow pass gives no false rate. The kernel can give a count of written bytes below zero while a process reads. The helper counts it as no change (D102).
 - **DAT-3** A `groups.json` that is a symbolic link stays a link when groups are saved: the save writes to its target.
 - **DAT-4** (user) A range that ends now loads again by itself while the window shows: 1H every 15 s, 24H every 2 min, 7D and longer when a new hour is complete (about 3 min after the hour). A new range, metric or group, and Quit on a process, load at once; after a sleep the next check (15 s) does (D100).
 - **DAT-5** An alert or a Calendar time that is newer than the loaded data loads the range again when it opens in Apps, so its mark and its apps show (D100).

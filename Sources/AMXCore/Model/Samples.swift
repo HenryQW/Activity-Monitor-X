@@ -20,7 +20,7 @@ public struct RawProcess: Sendable {
     public let cpuNanos: UInt64
     public let footprint: UInt64
     public let diskRead: UInt64
-    public let diskWritten: UInt64
+    public var diskWritten: UInt64
     public let wakeups: UInt64
     public let translated: Bool
 
