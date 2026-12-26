@@ -18,18 +18,27 @@ private struct Rig {
             return db.lastInsertedRowID
         }
     }
-    func raw(_ ts: Double, cpu: Double) throws {
+    /// One more process of the same app.
+    func add(pid: Int32, startTime: Double, firstSeen: Double, lastSeen: Double) throws -> Int64 {
+        try db.write { db in
+            try ProcessRecord(id: nil, pid: pid, startTime: startTime, name: "p", path: nil, appPath: nil, appName: nil,
+                              bundleId: nil, teamId: nil, uid: 0, translated: false, firstSeen: firstSeen, lastSeen: lastSeen).insert(db)
+            return db.lastInsertedRowID
+        }
+    }
+    func raw(_ ts: Double, cpu: Double, id: Int64? = nil) throws {
         try db.write {
-            try ProcessSampleRecord(processId: pid, ts: ts, cpu: cpu, mem: 0, diskR: 0, diskW: 0, energy: 0, gpu: 0,
+            try ProcessSampleRecord(processId: id ?? pid, ts: ts, cpu: cpu, mem: 0, diskR: 0, diskW: 0, energy: 0, gpu: 0,
                                     netIn: 0, netOut: 0).insert($0)
         }
     }
-    func tier(_ table: String, _ bucket: Double, cpu: Double = 0, mem: Double = 0, memMax: Double = 0) throws {
+    func tier(_ table: String, _ bucket: Double, cpu: Double = 0, mem: Double = 0, memMax: Double = 0,
+              samples: Int = 1, id: Int64? = nil) throws {
         try db.write {
             try $0.execute(sql: """
                 INSERT INTO \(table)(process_id, bucket, samples, cpu_avg, cpu_max, mem_avg, mem_max)
-                VALUES (?, ?, 1, ?, ?, ?, ?)
-                """, arguments: [pid, bucket, cpu, cpu, mem, memMax])
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                """, arguments: [id ?? pid, bucket, samples, cpu, cpu, mem, memMax])
         }
     }
     /// 60 processes of 8 apps, every third a system executable, with random hour rows and gaps across 9 days.
@@ -195,6 +204,108 @@ private let testDevice = Device(cores: 10, memory: 17_179_869_184)
         try r.raw(30, cpu: 50)
         let t = try #require(try r.tracks(.hour, .cpu, end: 60).first)
         #expect(spans(t) == [[0, 30, 10], [30, 60, 50]])
+    }
+
+    /// A row whose next row is past the window is not the last one: it holds to the window's end.
+    @Test func endedProcessLastRowCoversOneTick() throws {
+        let r = try Rig(lastSeen: 0)
+        try r.raw(10, cpu: 50)
+        #expect(try r.tracks(.hour, .cpu, end: 60).map(spans) == [[[10, 15, 50]]])
+        try r.raw(40, cpu: 20)
+        #expect(try r.tracks(.hour, .cpu, end: 30).map(spans) == [[[10, 30, 50]]])
+    }
+
+    /// One process after another, each of one tick at 40 %: the app used 40 %.
+    @Test func manyShortProcessesAddUpToTheirSamples() throws {
+        let r = try Rig(lastSeen: 0)
+        for i in 0..<12 {
+            let ts = Double(i) * 5
+            try r.raw(ts, cpu: 40, id: r.add(pid: Int32(100 + i), startTime: ts, firstSeen: ts, lastSeen: ts))
+        }
+        let tracks = try HistoryReader(pool: r.pool).tracks(source: .raw, from: 0, to: 60, metric: .cpu)
+        let ranks = AppSeries.ranking(tracks, from: 0, to: 60, bucket: 15)
+        #expect(ranks.count == 1 && ranks[0].processes.count == 12)
+        #expect(abs(ranks[0].average - 40) < 1e-9 && abs(ranks[0].peak - 40) < 1e-9)
+    }
+
+    @Test func quietLiveProcessHoldsBesideAnEndedOne() throws {
+        let r = try Rig(lastSeen: .infinity)
+        try r.db.write { try $0.execute(sql: "INSERT INTO system_samples(ts) VALUES (0), (55)") }
+        try r.raw(0, cpu: 3)
+        try r.raw(0, cpu: 80, id: r.add(pid: 100, startTime: 0, firstSeen: 0, lastSeen: 0))
+        let tracks = try r.tracks(.hour, .cpu, end: 60).sorted { $0.pid < $1.pid }
+        #expect(tracks.map(spans) == [[[0, 60, 3]], [[0, 5, 80]]])
+    }
+
+    /// The Mac slept from 35 to 3000, and one of the two processes was gone after it.
+    @Test func processGoneAfterSleepCoversOneTick() throws {
+        let r = try Rig(lastSeen: 0)
+        try r.raw(0, cpu: 10)
+        try r.raw(30, cpu: 20)
+        let woke = try r.add(pid: 100, startTime: 0, firstSeen: 0, lastSeen: 3000)
+        try r.raw(30, cpu: 1, id: woke)
+        try r.raw(3000, cpu: 2, id: woke)
+        let tracks = try r.tracks(.hour, .cpu, end: 3600).sorted { $0.pid < $1.pid }
+        #expect(tracks.map(spans) == [[[0, 30, 10], [30, 35, 20]], [[30, 35, 1], [3000, 3005, 2]]])
+    }
+
+    @Test func reusedPidDoesNotOverlap() throws {
+        let r = try Rig(lastSeen: 0)
+        try r.raw(0, cpu: 10, id: r.add(pid: 100, startTime: 0, firstSeen: 0, lastSeen: 0))
+        try r.raw(20, cpu: 30, id: r.add(pid: 100, startTime: 18, firstSeen: 20, lastSeen: 20))
+        let tracks = try r.tracks(.hour, .cpu, end: 60).sorted { $0.startTime < $1.startTime }
+        #expect(tracks.map(spans) == [[[0, 5, 10]], [[20, 25, 30]]])
+    }
+
+    /// The last row covers its `samples` seconds from the bucket or the first tick; a row carried into a later bucket
+    /// ends one tick after `last_seen`.
+    @Test func endedProcessLastTierRowCoversItsSamples() throws {
+        let r = try Rig(lastSeen: 0)
+        let whole = try r.add(pid: 100, startTime: 0, firstSeen: 0, lastSeen: 7200)
+        let late = try r.add(pid: 101, startTime: 7322, firstSeen: 7325, lastSeen: 7325)
+        let carried = try r.add(pid: 102, startTime: 0, firstSeen: 0, lastSeen: 14_400)
+        let tiers: [(table: String, source: HistorySource, late: Double, carried: Double, samples: Int)] = [
+            ("process_minute", .minute, 7320, 14_340, 60), ("process_hour", .hour, 7200, 7200, 3600),
+        ]
+        for tier in tiers {
+            try r.tier(tier.table, 7200, cpu: 10, samples: 40, id: whole)
+            try r.tier(tier.table, tier.late, cpu: 20, samples: 15, id: late)
+            try r.tier(tier.table, tier.carried, cpu: 30, samples: tier.samples, id: carried)
+            let tracks = try HistoryReader(pool: r.pool).tracks(source: tier.source, from: 0, to: 20_000, metric: .cpu)
+                .sorted { $0.pid < $1.pid }
+            #expect(tracks.map(spans) == [[[7200, 7240, 10]], [[7325, 7340, 20]], [[tier.carried, 14_405, 30]]])
+        }
+    }
+
+    /// The writer, the rollup and the reader agree: 24 short processes of one tick at 50 %, and a quiet one that lives on.
+    @Test func rawAndMinuteTotalsAgree() throws {
+        let path = NSTemporaryDirectory() + "amx-\(UUID().uuidString).sqlite"
+        let db = try Store.openWriter(path: path)
+        let writer = SampleWriter(db: db, path: path)
+        let base = 1_800_000_000.0
+        func sample(_ id: ProcessIdentity, cpu: Double) -> ProcessSample {
+            ProcessSample(identity: id, cpu: cpu, mem: 0, diskR: 0, diskW: 0, energy: 0, gpu: 0, netIn: 0, netOut: 0)
+        }
+        func new(_ id: ProcessIdentity) -> (RawProcess, AppInfo, teamID: String?) {
+            (RawProcess(identity: id, name: "p", path: nil, uid: 501, cpuNanos: 0, footprint: 0, diskRead: 0, diskWritten: 0,
+                        wakeups: 0, translated: false),
+             AppInfo(appPath: "/A.app", appName: "A", bundleID: nil), nil)
+        }
+        let quiet = ProcessIdentity(pid: 1, startTime: 0)
+        for i in 0...24 {
+            let now = base + Double(i) * 5
+            let short = ProcessIdentity(pid: Int32(100 + i), startTime: now)
+            try writer.write(now: now, processes: [sample(quiet, cpu: 10), sample(short, cpu: 50)],
+                             newProcesses: i == 0 ? [new(quiet), new(short)] : [new(short)], system: SystemSample())
+        }
+        // The first two minutes are complete 65 s after their end.
+        try Rollup.run(db: db, now: base + 185, policy: RetentionPolicy())
+        let reader = HistoryReader(pool: try Store.openReader(path: path))
+        for source in [HistorySource.raw, .minute] {
+            let total = try reader.tracks(source: source, from: base, to: base + 120, metric: .cpu)
+                .flatMap(\.slices).reduce(0.0) { $0 + $1.value * ($1.end - $1.start) }
+            #expect(abs(total - 7200) < 1e-6)  // 24 x 5 s x 50 % + 120 s x 10 %
+        }
     }
 
     @Test func tracksCarryLastSeen() throws {
