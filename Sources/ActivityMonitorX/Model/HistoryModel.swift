@@ -144,7 +144,7 @@ final class HistoryModel {
     var glossary: Glossary?
     /// Start of the loaded range: its nominal start, or later when recording began inside it.
     private(set) var start = 0.0
-    /// The time before which the loaded range holds 1-minute averages, not the 5 s rows it reads (D102); nil without such a part.
+    /// The time before which the loaded range holds 1-minute averages, not the 5 s rows it reads (D103); nil without such a part.
     private(set) var minutesBefore: Double?
 
     /// `last_seen` reads as a minute's first tick, and amxd commits every few ticks, so a live process can

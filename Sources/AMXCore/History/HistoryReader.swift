@@ -306,7 +306,7 @@ extension HistoryReader {
         try pool.read { try MetaRecord.fetchOne($0, key: "hour_watermark")?.value ?? 0 }
     }
 
-    /// The time from which the raw rows hold every process, when older ones are deleted (the size cap, D102); the minute tier
+    /// The time from which the raw rows hold every process, when older ones are deleted (D103); the minute tier
     /// holds the time before it. nil when nothing was deleted: the raw rows begin where the recording did.
     public func rawStart() throws -> Double? { try pool.read { try Self.rawStart($0) } }
 

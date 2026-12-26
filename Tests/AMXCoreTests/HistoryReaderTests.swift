@@ -91,8 +91,7 @@ private func new(_ id: ProcessIdentity, app: String = "A") -> (RawProcess, AppIn
      AppInfo(appPath: "/\(app).app", appName: app, bundleID: nil), nil)
 }
 
-/// The writer's ticks from 2 s past the hour `base` to the tick that rolls that hour. Some processes keep one value and some
-/// change within each minute; of each, one runs on and the others end 33 s before `ends`. Each tick also has a process of its own.
+/// One hour of writer ticks, through the tick that rolls it. Of the long processes, one runs on and the others end 33 s before `ends`.
 private func recordedHour(_ base: Double, ends: [Double]) throws -> (db: DatabaseQueue, reader: HistoryReader) {
     let path = NSTemporaryDirectory() + "amx-\(UUID().uuidString).sqlite"
     let db = try Store.openWriter(path: path)
@@ -358,7 +357,7 @@ private func recordedHour(_ base: Double, ends: [Double]) throws -> (db: Databas
     /// hour are left directly after its roll, and more when it stops in the middle of an hour.
     @Test(arguments: [3535.0, 1760]) func fullHourAfterRawRowsAreDeleted(cut: Double) throws {
         let base = 1_800_000_000.0, from = base + 60, to = base + 3660
-        // The minutes that the raw rows hold whole start at 3600 and 1860.
+        // `rawStart` is 3600 and 1860 for the two cuts: processes end around it.
         let (db, reader) = try recordedHour(base, ends: [base + 1860, base + 3600])
         func read() throws -> (tracks: [ProcessTrack], system: [SystemPoint]) {
             (try reader.tracks(source: .raw, from: from, to: to, metric: .cpu).sorted { $0.processID < $1.processID },
