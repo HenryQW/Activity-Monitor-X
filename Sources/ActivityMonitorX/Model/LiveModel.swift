@@ -25,10 +25,10 @@ final class LiveModel {
     private var hidden: Set<Int> = []
     /// The last hovered bucket's Other breakdown; cleared with each rebuild.
     @ObservationIgnored private var otherCache: OtherCache?
-    private var end = 0.0
+    private(set) var end = 0.0
     /// Start of recorded time in the 5 min window: averages cover it only; the chart keeps the full 5 min.
     private var start = 0.0
-    /// The `end` of the last ranking: the table gets a new one every 5 s, the chart every second.
+    /// The `end` of the last ranking: the table gets a new one every 6 s, the chart every `step`.
     private var rankedAt = -Double.infinity
     private var generation = 0
     private var failures = 0
@@ -38,6 +38,10 @@ final class LiveModel {
         self.selection = selection
         self.client = client
     }
+
+    /// Seconds between two draws. The fetches stay at 1 s: the helper keeps only its latest snapshot, which covers 1 s, and
+    /// the averages and peaks need each one.
+    static let step = 2.0
 
     /// Runs while the range is Live and a window is open; polls once a second while a window shows on screen and the screen
     /// shows app data or Energy's app inspector (a System screen reads its own data and must not wake amxd every second). Each
@@ -85,21 +89,14 @@ final class LiveModel {
     }
 
     /// Fetches a snapshot now instead of waiting for the next tick (after a Quit).
-    func refresh() async { await poll() }
+    func refresh() async { await poll(drawNow: true) }
 
-    private func poll() async {
+    private func poll(drawNow: Bool = false) async {
         do {
             guard let snapshot = try await client.live() else { return }
             Self.log.debug("live poll: \(snapshot.processes.count) processes")
             (failures, lostAt) = (0, nil)
-            // The daemon repeats its latest snapshot for up to 3 s.
-            guard snapshot.ts > (live.latest ?? -.infinity) else { return }
-            let first = live.latest == nil
-            if first { live = LiveTracks(metric: history.metric) }
-            live.append(snapshot)
-            live.trim(before: snapshot.ts + 1 - 300)
-            if first { await loadBackfill() }
-            await rebuild()
+            await take(snapshot, drawNow: drawNow)
         } catch {
             // One missed poll keeps the last data; a lasting outage says so over the last data, or shows the error without it.
             failures += 1
@@ -108,6 +105,19 @@ final class LiveModel {
                 if live.latest == nil { state = .failed(error.localizedDescription) } else if lostAt == nil { lostAt = live.latest }
             }
         }
+    }
+
+    func take(_ snapshot: LiveSnapshot, drawNow: Bool = false) async {
+        // The daemon repeats its latest snapshot for up to 3 s.
+        guard snapshot.ts > (live.latest ?? -.infinity) else { return }
+        let first = live.latest == nil
+        if first { live = LiveTracks(metric: history.metric) }
+        live.append(snapshot)
+        live.trim(before: snapshot.ts + 1 - 300)
+        if first { await loadBackfill() }
+        // Half a second less than the step: the snapshots come a little off the second.
+        guard drawNow || state != .ready || snapshot.ts + 1 - end >= Self.step - 0.5 else { return }
+        await rebuild()
     }
 
     /// Builds off the main actor; a newer rebuild supersedes an older one still running. Waits while a new metric's

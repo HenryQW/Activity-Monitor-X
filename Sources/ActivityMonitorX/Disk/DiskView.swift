@@ -120,9 +120,9 @@ private struct DiskActivityView: View {
     }
 
     private func grid(_ samples: [Sample], live: Bool) -> some View {
-        let bucket = history.range.chartBucket
+        let bucket = live ? LiveModel.step : history.range.chartBucket
         // A line breaks where neighbouring records are more than a bucket apart (sleep, a paused window); 1.5 buckets
-        // for Live's 1 s reads, which come a little over a second apart.
+        // for Live's reads, which come a little over a step apart.
         var segment = 0
         let segments = samples.indices.map { i in
             if i > 0, samples[i].ts - samples[i - 1].ts > bucket * 1.5 { segment += 1 }

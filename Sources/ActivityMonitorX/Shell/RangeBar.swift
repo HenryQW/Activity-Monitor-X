@@ -79,7 +79,7 @@ struct RangeBar: View {
 
     /// The full window, for the hint and the accessibility value.
     private var full: String {
-        if history.range == .live { return "Live, updated each second" }
+        if history.range == .live { return "Live, updated every 2 seconds" }
         func text(_ seconds: Double) -> String {
             Date(timeIntervalSince1970: seconds).formatted(Date.FormatStyle().day().month(.abbreviated).hour().minute())
         }

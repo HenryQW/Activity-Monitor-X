@@ -12,7 +12,7 @@ struct AppTable: View {
     let sparklines: [AppKey: [Double]]
     /// The group's total average; the table then shows each row's share of it.
     var shareTotal: Double? = nil
-    /// Live re-ranks every 5 s: the row order then holds while the pointer is over the table (D19).
+    /// Live re-ranks every 6 s: the row order then holds while the pointer is over the table (D19).
     var live = false
     /// Reports the app key of the row under the pointer (true) and leaving it (false), for the chart to highlight.
     var hover: (String, Bool) -> Void = { _, _ in }
@@ -258,9 +258,9 @@ struct AppTable: View {
                 _fromTable.wrappedValue = false
                 guard _pendingScroll.wrappedValue else { return }
                 scrollToPending(proxy, rows: byID, selected: selected.wrappedValue)
-                // The row may come with a reload; a reveal that finds none in 5 s is dropped.
+                // The row may come with a reload; a reveal that finds none in 8 s (Live re-ranks every 6 s) is dropped.
                 _scrollReset.wrappedValue = Task {
-                    guard (try? await Task.sleep(for: .seconds(5))) != nil else { return }
+                    guard (try? await Task.sleep(for: .seconds(8))) != nil else { return }
                     _pendingScroll.wrappedValue = false
                 }
             }
@@ -440,7 +440,7 @@ struct AppTable: View {
     }
 }
 
-/// Equal inputs skip the body: in Live the chart redraws every second, but the ranking and the sparklines change every 5 s.
+/// Equal inputs skip the body: in Live the chart redraws every 2 s, but the ranking and the sparklines change every 6 s.
 extension AppTable: Equatable {
     nonisolated static func == (a: AppTable, b: AppTable) -> Bool {
         (a.ranking, a.colors, a.metric, a.sparklines, a.shareTotal, a.live)

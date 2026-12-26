@@ -205,7 +205,7 @@ struct InspectorView: View {
                 List(selection: selected) {
                     if !running.isEmpty {
                         Section {
-                            // By name: the first process of a name changes as averages shift (each second in Live), which would close an open row.
+                            // By name: the first process of a name changes as averages shift (at each draw in Live), which would close an open row.
                             ForEach(runningRows, id: \.[0].name) { processRows($0, of: rank.app) }
                         } header: {
                             ListCardHeader(title: "Running", count: running.count)

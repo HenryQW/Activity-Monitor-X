@@ -56,7 +56,7 @@ enum AppName {
     }
 }
 
-/// Icons are looked up once per app: tables redraw every second in Live.
+/// Icons are looked up once per app: tables redraw all the time in Live.
 @MainActor
 enum AppIcon {
     private static var cache: [String: NSImage] = [:]

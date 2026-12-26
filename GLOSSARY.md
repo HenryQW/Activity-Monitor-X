@@ -44,7 +44,7 @@ One resolution of stored history: raw (5 s), minute, hour.
 One time slot of a tier or of a chart.
 
 **Range**:
-The time the user looks at: Live (last 5 min, 1 s updates), 1H, 24H, 7D, 30D, 90D.
+The time the user looks at: Live (last 5 min, 2 s updates), 1H, 24H, 7D, 30D, 90D.
 
 **Span**:
 A part of the range the user selected on the chart.

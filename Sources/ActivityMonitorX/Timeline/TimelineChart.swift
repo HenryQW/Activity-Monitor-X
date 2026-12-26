@@ -10,7 +10,7 @@ struct TimelineChart: View {
     private let colors: [AppKey: Color]
     private let bucket: Double
     /// Live draws smooth curves (D27). A 1 s slide of the plot to each new second was measured at about 20 % CPU (the
-    /// plot layer is drawn again every display frame), so Live still steps once a second.
+    /// plot layer is drawn again every display frame), so Live steps with each draw (`LiveModel.step`).
     private let live: Bool
     private let metric: Metric
     private let events: [EventMark]

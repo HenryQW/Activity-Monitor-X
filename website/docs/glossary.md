@@ -18,7 +18,7 @@ description: The words that Activity Monitor X uses, each with one meaning.
 
 - **Sample:** One set of values for a process or for the Mac, at one time.
 - **Tier:** One step of the stored history: raw (5 seconds), minute or hour.
-- **Range:** The time that you look at: Live (the last 5 minutes, updated each second), 1H, 24H, 7D, 30D or 90D.
+- **Range:** The time that you look at: Live (the last 5 minutes, updated every 2 seconds), 1H, 24H, 7D, 30D or 90D.
 - **Span:** A part of the range that you select on the chart.
 - **Metric:** What a chart or table shows: CPU, Memory, Disk, Energy, Network or GPU, and Score for groups.
 - **Usual:** The typical value of an app for the time shown, as an hourly mean, beside its average.

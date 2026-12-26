@@ -82,4 +82,26 @@ import Testing
         #expect(history.span == nil)
         #expect(history.ranking.map(\.app.key) == [app.key])
     }
+
+    /// Live draws every second snapshot, and the one it does not draw at once still counts in the average and the peak.
+    @Test func liveDrawsEveryTwoSeconds() async throws {
+        let selection = Selection()
+        let live = LiveModel(history: history, selection: selection)
+        func snapshot(_ ts: Double, cpu: Double) -> LiveSnapshot {
+            LiveSnapshot(ts: ts, system: LiveSystem(cpu: 0, memUsed: 0, pressureLevel: 1, thermalState: 0),
+                         processes: [LiveProcess(pid: 100, startTime: 1, name: "a", appKey: app.key, appName: app.name, path: nil, cpu: cpu,
+                                                 mem: 0, diskR: 0, diskW: 0, netIn: 0, netOut: 0, gpu: 0, energy: 0)])
+        }
+        // A little off the second, as the helper's timer is. Every snapshot of 90 % is one that waits for the next draw.
+        var draws: [Double] = []
+        for (i, ts) in [1000, 1001.05, 1001.95, 1003, 1004.02, 1005].enumerated() {
+            await live.take(snapshot(ts, cpu: i % 2 == 1 ? 90 : 10))
+            if draws.last != live.end { draws.append(live.end) }
+        }
+        #expect(draws == [1001, 1002.95, 1005.02])
+        #expect(live.state == .ready)
+        let rank = try #require(live.rank(of: app))
+        #expect(rank.peak == 90)
+        #expect(abs(rank.average - 42) < 4)
+    }
 }
