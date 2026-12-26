@@ -178,6 +178,12 @@ private let testDevice = Device(cores: 10, memory: 17_179_869_184)
                 #expect(b.apps.allSatisfy { abs(a.apps[$0.key, default: -1] - $0.value) < 1e-9 })
             }
         }
+        // An old day has hour rows only: the total of a shorter bar stays the sum of its apps.
+        try r.tier("process_hour", 0, cpu: 20)
+        try r.db.write { try $0.execute(sql: "INSERT INTO system_hour(bucket, samples, cpu_avg) VALUES (0, 720, 50)") }
+        let old = try reader.calendarBuckets(metric: .cpu, everyApp: true, source: .hour, bounds: [0, 300], bucket: 300, keeps: { _ in true })
+        let bar = try #require(old.buckets.first), total = try #require(bar.total)
+        #expect(abs(total - bar.apps.values.reduce(0, +)) < 1e-9)
         let later = try reader.calendarBuckets(metric: .cpu, everyApp: false, source: .hour, bounds: [90 * 86_400, 91 * 86_400],
                                                bucket: 86_400, keeps: { _ in true })
         #expect(!later.recorded && later.buckets.map(\.total) == [nil])

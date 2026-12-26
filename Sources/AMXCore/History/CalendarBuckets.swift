@@ -213,7 +213,9 @@ extension HistoryReader {
         var builder = CalendarBucket.Builder(bounds: bounds)
         let first = try stream(source: source, from: bounds[0], to: bounds[bounds.count - 1], metric: metric,
                                process: { keeps($0) ? builder.index(of: $0.app) : nil }, slice: { builder.add($1, to: $0) })
-        return (try withMacCPU(builder.buckets, metric: metric, everyApp: everyApp, source: source, bounds: bounds, bucket: bucket),
+        // The machine's CPU stays at the resolution of `bucket`: an hour row would fill only the first bar of its hour.
+        return (try withMacCPU(builder.buckets, metric: metric, everyApp: everyApp, source: CalendarPeriod.source(bucket: bucket), bounds: bounds,
+                               bucket: bucket),
                 first != nil)
     }
 
