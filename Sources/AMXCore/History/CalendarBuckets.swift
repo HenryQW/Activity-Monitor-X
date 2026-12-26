@@ -10,29 +10,55 @@ public struct CalendarBucket: Sendable, Equatable {
 
     /// For each `bounds[i]..<bounds[i + 1]` (ascending), the metric of `tracks` averaged over that time, a gap counting as 0.
     public static func read(_ tracks: [ProcessTrack], bounds: [Double]) -> [CalendarBucket] {
-        guard bounds.count > 1 else { return [] }
-        var sums = [[AppKey: Double]](repeating: [:], count: bounds.count - 1), seen = [Bool](repeating: false, count: bounds.count - 1)
+        var builder = Builder(bounds: bounds)
         for track in tracks {
-            // Slices are in time order inside the bounds: each starts in the interval of the last or a later one.
-            var i = 0
-            for slice in track.slices {
-                while bounds[i + 1] <= slice.start { i += 1 }
-                var j = i
-                while j < sums.count, bounds[j] < slice.end {
-                    let overlap = min(slice.end, bounds[j + 1]) - max(slice.start, bounds[j])
-                    if overlap > 0 {
-                        sums[j][track.app, default: 0] += slice.value * overlap
-                        seen[j] = true
-                    }
-                    j += 1
-                }
+            let app = builder.index(of: track.app)
+            for slice in track.slices { builder.add(slice, to: app) }
+        }
+        return builder.buckets
+    }
+
+    /// Adds up slices in any order, so a stream needs no tracks.
+    struct Builder {
+        let bounds: [Double]
+        /// Each app's index in `sums`: a key lookup per process, not per slice and bucket.
+        var slot: [AppKey: Int] = [:]
+        /// The value x seconds of each app with data, by bucket.
+        var sums: [[Int: Double]]
+
+        init(bounds: [Double]) {
+            self.bounds = bounds
+            sums = Array(repeating: [:], count: max(bounds.count - 1, 0))
+        }
+
+        mutating func index(of app: AppKey) -> Int {
+            if let index = slot[app] { return index }
+            slot[app] = slot.count
+            return slot.count - 1
+        }
+
+        mutating func add(_ slice: Slice, to app: Int) {
+            // Finds the last bucket that starts at or before the slice.
+            var j = 0, end = sums.count
+            while j + 1 < end {
+                let middle = (j + end) / 2
+                if bounds[middle] <= slice.start { j = middle } else { end = middle }
+            }
+            while j < sums.count, bounds[j] < slice.end {
+                let overlap = min(slice.end, bounds[j + 1]) - max(slice.start, bounds[j])
+                if overlap > 0 { sums[j][app, default: 0] += slice.value * overlap }
+                j += 1
             }
         }
-        return sums.indices.map { j in
-            let width = bounds[j + 1] - bounds[j]
-            guard seen[j] else { return CalendarBucket(total: nil) }
-            let apps = sums[j].mapValues { $0 / width }
-            return CalendarBucket(total: apps.values.reduce(0, +), apps: apps)
+
+        var buckets: [CalendarBucket] {
+            let apps = Dictionary(uniqueKeysWithValues: slot.map { ($0.value, $0.key) })
+            return sums.indices.map { j in
+                guard !sums[j].isEmpty else { return CalendarBucket(total: nil) }
+                let width = bounds[j + 1] - bounds[j]
+                let means = Dictionary(uniqueKeysWithValues: sums[j].map { (apps[$0.key]!, $0.value / width) })
+                return CalendarBucket(total: means.values.reduce(0, +), apps: means)
+            }
         }
     }
 }
@@ -177,7 +203,23 @@ extension HistoryReader {
     /// the recorded processes sum lower (short-lived processes, time between samples). The apps stay as recorded.
     public func calendarBuckets(_ tracks: [ProcessTrack], metric: Metric, everyApp: Bool, source: HistorySource,
                                 bounds: [Double], bucket: Double) throws -> [CalendarBucket] {
-        let buckets = CalendarBucket.read(tracks, bounds: bounds)
+        try withMacCPU(CalendarBucket.read(tracks, bounds: bounds), metric: metric, everyApp: everyApp, source: source,
+                       bounds: bounds, bucket: bucket)
+    }
+
+    /// The same from a read of `source` over `bounds` that stores no track or slice, for the processes that `keeps` accepts;
+    /// `recorded` is false when no process has data, kept or not.
+    public func calendarBuckets(metric: Metric, everyApp: Bool, source: HistorySource, bounds: [Double], bucket: Double,
+                                keeps: (ProcessTrack) -> Bool) throws -> (buckets: [CalendarBucket], recorded: Bool) {
+        var builder = CalendarBucket.Builder(bounds: bounds)
+        let first = try stream(source: source, from: bounds[0], to: bounds[bounds.count - 1], metric: metric,
+                               process: { keeps($0) ? builder.index(of: $0.app) : nil }, slice: { builder.add($1, to: $0) })
+        return (try withMacCPU(builder.buckets, metric: metric, everyApp: everyApp, source: source, bounds: bounds, bucket: bucket),
+                first != nil)
+    }
+
+    private func withMacCPU(_ buckets: [CalendarBucket], metric: Metric, everyApp: Bool, source: HistorySource,
+                            bounds: [Double], bucket: Double) throws -> [CalendarBucket] {
         guard metric == .cpu, everyApp, bounds.count > 1 else { return buckets }
         let points = try system(source: source, from: bounds[0], to: bounds[bounds.count - 1], bucket: bucket)
         let mac = Dictionary(uniqueKeysWithValues: points.map { ($0.bucket, $0.cpu * Double(device.cores)) })

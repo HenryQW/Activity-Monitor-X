@@ -161,6 +161,28 @@ private let testDevice = Device(cores: 10, memory: 17_179_869_184)
         #expect(none.averages == nil && none.profile.days == 0)
     }
 
+    /// The Calendar's read, which keeps no tracks, against the buckets of tracks: for every app and for a filter.
+    @Test func streamedCalendarBucketsMatchTracks() throws {
+        let r = try Rig(lastSeen: 0)
+        try r.randomHours()
+        let reader = HistoryReader(pool: r.pool)
+        let bounds = Array(stride(from: 0.0, through: 8 * 86_400, by: 3600))
+        let tracks = try reader.tracks(source: .hour, from: 0, to: 8 * 86_400, metric: .cpu)
+        let filters: [(ProcessTrack) -> Bool] = [{ _ in true }, { $0.name == "p1" }, { _ in false }]
+        for keeps in filters {
+            let expected = CalendarBucket.read(tracks.filter(keeps), bounds: bounds)
+            let read = try reader.calendarBuckets(metric: .cpu, everyApp: false, source: .hour, bounds: bounds, bucket: 3600, keeps: keeps)
+            #expect(read.recorded && read.buckets.count == expected.count)
+            for (a, b) in zip(read.buckets, expected) {
+                #expect((a.total == nil) == (b.total == nil) && a.apps.keys == b.apps.keys)
+                #expect(b.apps.allSatisfy { abs(a.apps[$0.key, default: -1] - $0.value) < 1e-9 })
+            }
+        }
+        let later = try reader.calendarBuckets(metric: .cpu, everyApp: false, source: .hour, bounds: [90 * 86_400, 91 * 86_400],
+                                               bucket: 86_400, keeps: { _ in true })
+        #expect(!later.recorded && later.buckets.map(\.total) == [nil])
+    }
+
     @Test func rawRowsHoldUntilNextRow() throws {
         let r = try Rig(lastSeen: 59)
         try r.raw(0, cpu: 10)
