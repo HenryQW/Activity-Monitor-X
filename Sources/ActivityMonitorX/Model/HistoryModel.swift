@@ -69,7 +69,7 @@ final class HistoryModel {
         // data), and back to the range Live was entered from (it is still that range's data).
         let back = shown == .live && range == beforeLive.range && custom == beforeLive.custom
         (shown, self.custom) = (range, custom)
-        span = nil
+        (span, minutesBefore) = (nil, nil)
         reload()
         if range != .live && !back { spinnerIfSlow() }
     }
@@ -357,10 +357,12 @@ final class HistoryModel {
     }
 
     /// The raw tier over [from, to): Live backfills its first 5 min from the last hour, groups read the last 60 s.
-    func rawTracks(metric: Metric, from: Double, to: Double) async throws -> [ProcessTrack] {
+    /// Also returns the time before which the tracks are 1-minute averages.
+    func rawTracks(metric: Metric, from: Double, to: Double) async throws -> (tracks: [ProcessTrack], minutesBefore: Double?) {
         let pool = try openPool()
         return try await Task.detached {
-            try HistoryReader(pool: pool).tracks(source: .raw, from: from, to: to, metric: metric)
+            let reader = HistoryReader(pool: pool)
+            return (try reader.tracks(source: .raw, from: from, to: to, metric: metric), try reader.rawStart())
         }.value
     }
 
