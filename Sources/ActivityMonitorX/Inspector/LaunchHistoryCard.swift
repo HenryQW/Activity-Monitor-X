@@ -112,7 +112,7 @@ struct LaunchHistoryCard: View {
             .previewBeside(_hover.wrappedValue?.point) {
                 if let run = _hover.wrappedValue?.run { card(run, format) }
             }
-            .help("Each bar is one run of a process, or the runs that overlap. Click a bar to select its time on the chart.")
+            .help("Each bar is one run of a process, or the runs that overlap. Click a bar to select its time on the chart. An end can be up to about a minute early.")
             if launches.isEmpty {
                 Text("No process started or quit in this range").foregroundStyle(.secondary)
             } else {
@@ -203,7 +203,7 @@ struct LaunchRows: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .help("Select this time on the chart")
+            .help(event.isQuit ? "Quit up to about a minute after this time. Select this time on the chart" : "Select this time on the chart")
         }
     }
 }

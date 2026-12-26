@@ -58,10 +58,17 @@ private func rank(_ app: String, _ average: Double) -> AppRank {
     let tracks = [
         track(1, "before", [(0, 100, 1)], start: -50, lastSeen: 100),  // started before, quit at 100
         track(2, "alive", [(20, 200, 1)], start: 20, lastSeen: 1000),  // started at 20, alive at the end
-        track(3, "past", [(30, 200, 1)], start: 30, lastSeen: 150),  // gone, but its last slice reaches the end
+        track(3, "past", [(30, 200, 1)], start: 30, lastSeen: 250),  // gone, but after the window
     ]
     let events = LaunchEvent.list(tracks, from: 0, to: 200, exitedBefore: 500)
     #expect(events.map(\.name) == ["before", "past", "alive"])
     #expect(events.map(\.isQuit) == [true, false, false])
     #expect(events.map(\.ts) == [100, 30, 20])
+}
+
+/// Minutes begin at 0, 60 and 120. The last slice of a busy process can end in the minute after the one it was last seen in.
+@Test func quitIsWhenTheProcessWasLastSeen() {
+    let tracks = [track(1, "steady", [(0, 65, 1)], start: 0, lastSeen: 60), track(2, "busy", [(0, 122, 1)], start: 0, lastSeen: 60)]
+    let quits = LaunchEvent.list(tracks, from: 0, to: 3600, exitedBefore: 3600).filter(\.isQuit)
+    #expect(quits.map(\.ts) == [60, 60])
 }
