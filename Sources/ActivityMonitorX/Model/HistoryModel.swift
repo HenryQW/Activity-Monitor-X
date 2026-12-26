@@ -169,11 +169,16 @@ final class HistoryModel {
     private var spanGeneration = 0
     private var loading: Task<Void, Never>?
     /// True while nothing on the screen reads the loaded history (`MainWindow.readsHistory`): the interval reload waits.
-    /// When something reads it again, it reloads at once if the data is older than the range's reload interval.
+    /// When something reads it again, it reloads at once if the data is due for a reload.
     @ObservationIgnored var paused = false {
-        didSet { if !paused, oldValue, isStale { reload() } }
+        didSet { if !paused, oldValue, isDue() { reload() } }
     }
-    private var isStale: Bool { custom == nil && range.source.isDue(now: Date().timeIntervalSince1970, requestedAt: requestedAt) }
+    /// The end of the last hour the helper had rolled when the data was read; 0 until a load lands, so a failed one tries again.
+    private var hourEnd = 0.0
+    /// The range ends now and its source has enough new rows for a reload.
+    func isDue(now: Double = Date().timeIntervalSince1970) -> Bool {
+        custom == nil && range.source.isDue(now: now, requestedAt: requestedAt, hourEnd: hourEnd)
+    }
 
     /// Runs while a window is open: reload now, then as often as the range's source gains rows while the window ends now
     /// and shows on screen. Checks every 15 s, so a range change (which reloads at once) restarts the interval.
@@ -181,7 +186,7 @@ final class HistoryModel {
         reload()
         while !Task.isCancelled {
             try? await Task.sleep(for: .seconds(15))
-            if !paused, MainWindowRef.windowShown, isStale { reload() }
+            if !paused, MainWindowRef.windowShown, isDue() { reload() }
         }
         loading?.cancel()
     }
@@ -205,7 +210,7 @@ final class HistoryModel {
         let (generation, range, metric, scope, hideQuiet, always) = (generation, range, metric, scope, hidesQuiet, Set(appColors.keys))
         let now = Date().timeIntervalSince1970
         let (begin, until) = custom.map { ($0.lowerBound, $0.upperBound) } ?? (now - range.seconds, now)
-        requestedAt = now
+        (requestedAt, hourEnd) = (now, 0)
         let key = (range, custom, metric, scope, hideQuiet)
         let kept = baseline.flatMap { $0.key == key && now - $0.at < 3600 ? $0 : nil }
         if state != .ready { state = .loading }
@@ -221,6 +226,8 @@ final class HistoryModel {
             let result = await Task.detached { () -> Result<Loaded, Error> in
                 Result {
                     let reader = HistoryReader(pool: pool)
+                    // Before the tracks: an hour rolled between the two reads is loaded twice, not missed.
+                    let hourEnd = try reader.hourEnd()
                     let all = try reader.tracks(source: range.source, from: begin, to: until, metric: metric)
                     let tracks = scope.map { GroupScores.members(all, of: $0) } ?? all
                     let from = AppSeries.recordedStart(all, from: begin)
@@ -246,14 +253,15 @@ final class HistoryModel {
                            system: try reader.system(source: range.source, from: begin, to: until, bucket: range.chartBucket),
                            events: try reader.events(from: from, to: until),
                            apps: apps, sparklines: AppSeries.sparklines(tracks, from: from, to: until, excluding: hidden),
-                           changes: baseline.previous.map { AppChange.biggest(apps, previous: $0) }, baseline: baseline)
+                           changes: baseline.previous.map { AppChange.biggest(apps, previous: $0) }, baseline: baseline,
+                           hourEnd: hourEnd)
                 }
             }.value
             guard generation == self.generation else { return }
             loading = nil
             switch result {
             case .success(let loaded):
-                (end, start, loadedBucket) = (until, loaded.start, range.chartBucket)
+                (end, start, loadedBucket, hourEnd) = (until, loaded.start, range.chartBucket, loaded.hourEnd)
                 (tracks, hidden, otherCache) = (loaded.tracks, loaded.hidden, nil)
                 (rankCache, seriesCache, launchCache) = ([:], [:], [:])
                 system = loaded.system
@@ -413,6 +421,7 @@ final class HistoryModel {
         let sparklines: [AppKey: [Double]]
         let changes: (up: [AppChange], down: [AppChange])?
         let baseline: Baseline
+        let hourEnd: Double
     }
 
     private struct Baseline: Sendable {
@@ -444,6 +453,10 @@ extension HistorySource {
         }
     }
 
-    /// The one rule for a timed reload of a range that ends now.
-    func isDue(now: Double, requestedAt: Double) -> Bool { now - requestedAt >= reloadInterval }
+    /// The one rule for a timed reload of a range that ends now. The hour tier gains rows once an hour, when the helper rolls
+    /// it 1 to 2 min after the hour: with the data up to `hourEnd`, the next rows are there 3 min after the hour that
+    /// follows. A helper that is late (after a sleep, or stopped) is then asked again at each interval.
+    func isDue(now: Double, requestedAt: Double, hourEnd: Double) -> Bool {
+        now - requestedAt >= reloadInterval && (self != .hour || now >= hourEnd + 3600 + 180)
+    }
 }

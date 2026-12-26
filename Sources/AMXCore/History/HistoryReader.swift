@@ -257,6 +257,11 @@ public struct EventMark: Sendable, Identifiable {
 }
 
 extension HistoryReader {
+    /// The end of the last hour the helper has rolled into the hour tier; 0 with none.
+    public func hourEnd() throws -> Double {
+        try pool.read { try MetaRecord.fetchOne($0, key: "hour_watermark")?.value ?? 0 }
+    }
+
     /// System tiers are dense, so each chart bucket averages the rows inside it; empty buckets are omitted.
     public func system(source: HistorySource, from start: Double, to end: Double, bucket: Double) throws -> [SystemPoint] {
         let table: String, time: String, cpu: String, mem: String, swap: String, pressure: String, thermal: String
