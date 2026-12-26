@@ -36,8 +36,20 @@ func layoutTime(_ view: some View) throws -> Duration {
                          Self.process(3, "b", start: 450, lastSeen: 600), Self.process(4, "a", start: 2_000, lastSeen: 2_100),
                          Self.process(5, "a", start: 2_300, lastSeen: 2_400)]
         let runs = LaunchHistoryCard.runs(processes, lanes: ["a", "b"], from: 0, to: 10_000, bucket: 300)
-        #expect(runs == [.init(name: "a", start: 100, end: 900, count: 2), .init(name: "b", start: 450, end: 750),
-                         .init(name: "a", start: 2_000, end: 2_600, count: 2)])
+        #expect(runs == [.init(name: "a", start: 100, end: 900, barEnd: 900, count: 2),
+                         .init(name: "b", start: 450, end: 600, barEnd: 750),
+                         .init(name: "a", start: 2_000, end: 2_400, barEnd: 2_600, count: 2)])
+    }
+
+    /// A short run's bar is one bucket wide, but its end and length are the recorded ones.
+    @Test func shortRunKeepsItsEnd() {
+        let processes = [Self.process(1, "a", start: 100, lastSeen: 100), Self.process(2, "b", start: 100, lastSeen: 130)]
+        let runs = LaunchHistoryCard.runs(processes, lanes: ["a", "b"], from: 0, to: 86_400, bucket: 300)
+            .sorted { $0.name < $1.name }
+        #expect(runs.map(\.end) == [100, 130])
+        #expect(runs.map(\.barEnd) == [400, 400])
+        #expect(LaunchHistoryCard.length(runs[0]) == "up to 1 min")
+        #expect(LaunchHistoryCard.length(runs[1]).hasPrefix("30"))
     }
 
     /// A process that starts after the window (it came in after the load) is a zero-width run at the window's end.
@@ -45,7 +57,7 @@ func layoutTime(_ view: some View) throws -> Duration {
         let processes = [Self.process(1, "a", start: 20_000, lastSeen: 20_100, exited: false),
                          Self.process(2, "b", start: 5_000, lastSeen: 5_100)]
         let runs = LaunchHistoryCard.runs(processes, lanes: ["a", "b"], from: 0, to: 10_000, bucket: 300)
-        #expect(runs.contains(.init(name: "a", start: 10_000, end: 10_000)))
+        #expect(runs.contains(.init(name: "a", start: 10_000, end: 10_000, barEnd: 10_000)))
         #expect(runs.allSatisfy { $0.start <= $0.end })
     }
 

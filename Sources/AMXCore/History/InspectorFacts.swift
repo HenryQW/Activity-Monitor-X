@@ -143,8 +143,9 @@ public struct LaunchEvent: Sendable, Identifiable {
     public let isQuit: Bool
 
     /// Each process's start when in [from, to), and its quit when in [from, to) and the process was gone before
-    /// `exitedBefore`; newest first. The quit is `lastSeen`, a minute's first tick, as the inspector's process rows and the
-    /// run bars show it: the process ended before the next minute's first tick, and the history holds nothing closer.
+    /// `exitedBefore`; newest first. The quit is `lastSeen`, a minute's first tick or the start when that is later, as the
+    /// inspector's process rows and the run bars show it: the process ended before the next minute's first tick, and the
+    /// history holds nothing closer.
     public static func list(_ tracks: [ProcessTrack], from: Double, to: Double, exitedBefore: Double) -> [LaunchEvent] {
         tracks.flatMap { track -> [LaunchEvent] in
             var events: [LaunchEvent] = []

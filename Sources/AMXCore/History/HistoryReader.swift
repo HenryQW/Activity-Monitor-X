@@ -60,6 +60,7 @@ public struct ProcessTrack: Sendable {
     /// With `pid`, the process identity: a pid alone can be reused.
     public let startTime: Double
     /// `processes.last_seen` (a minute's first tick); for Live tracks, the ts of the last snapshot holding the process.
+    /// Never before `startTime`: a tick's time is taken before the processes are read, so a new one can start after it.
     public let lastSeen: Double
     public var slices: [Slice]
     let facts: ProcessFacts
@@ -82,7 +83,7 @@ public struct ProcessTrack: Sendable {
 
     init(processID: Int64, pid: Int32, startTime: Double, lastSeen: Double, slices: [Slice], facts: ProcessFacts) {
         (self.processID, self.pid, self.startTime, self.lastSeen, self.slices, self.facts)
-            = (processID, pid, startTime, lastSeen, slices, facts)
+            = (processID, pid, startTime, max(lastSeen, startTime), slices, facts)
     }
 
     public var candidate: GroupCandidate { GroupCandidate(name: name, path: path, bundleID: bundleID, teamID: teamID) }
@@ -199,7 +200,7 @@ public struct HistoryReader {
                 let facts = known.insert(ProcessFacts(name: name, app: AppKey(key: appPath ?? name, name: appName ?? name), path: r[8],
                                                       bundleID: r[9], teamID: r[10], uid: r[11])).memberAfterInsert
                 let track = ProcessTrack(processID: id, pid: r[1], startTime: r[2], lastSeen: r[7], slices: [], facts: facts)
-                builders.append(Builder(index: process(track), pid: track.pid, isOpen: r[12], firstSeen: r[6], lastSeen: track.lastSeen))
+                builders.append(Builder(index: process(track), pid: track.pid, isOpen: r[12], firstSeen: r[6], lastSeen: r[7]))
             }
             // A raw row just past the window starts no slice, but shows that the row before it is not the last one.
             let rows = try Row.fetchCursor(db, sql: sql, arguments: [start - tier.hold, tier.isRaw ? end + tier.hold : end])

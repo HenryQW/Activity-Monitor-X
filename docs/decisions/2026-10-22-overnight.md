@@ -713,4 +713,6 @@ The user was asleep from 02:37. For each decision: the goal, the options, my rec
 - **Goal (user):** fix the small faults that the review of D101 found. Launch History took a quit from the end of the last slice, which D101 moved: the list, the process row and the run bar of one process could show different minutes.
 - **Options:** A, `last_seen` everywhere, with a hint that says how early it can be; B, a range ("10:42 to 10:43") in each row; C, the exact end from the helper.
 - **Call:** A. The process ended after `last_seen` and before the first tick of the next minute, and the history holds nothing closer. The rows show hours and minutes, and that is the minute of `last_seen`. B makes each row longer for the same fact, and C needs a new helper.
-- **Cost if wrong:** `LaunchEvent.list` and two hints; no stored data changes.
+- **Not before the start:** the helper takes the time of a tick before it reads the processes, so a process seen in one tick only can have a `last_seen` before its start. `ProcessTrack` takes the later of the two, for the list, the process row and the bar.
+- **Short runs:** a bar is at least one chart bucket wide, but its card and VoiceOver give the recorded end. A run seen in one tick only has the length "up to 1 min", because "0 sec" would be wrong. A click still selects the drawn width.
+- **Cost if wrong:** `ProcessTrack.lastSeen`, `LaunchEvent.list`, the bar's card and two hints; no stored data changes.

@@ -72,3 +72,16 @@ private func rank(_ app: String, _ average: Double) -> AppRank {
     let quits = LaunchEvent.list(tracks, from: 0, to: 3600, exitedBefore: 3600).filter(\.isQuit)
     #expect(quits.map(\.ts) == [60, 60])
 }
+
+/// The helper takes a tick's time before it reads the processes, so a process seen in one tick only can start after its
+/// `last_seen`: it quits when it starts, not before, also for a window that begins between the two times.
+@Test func quitIsNotBeforeTheStart() throws {
+    let tracks = [track(1, "short", [(100, 105, 1)], start: 100.3, lastSeen: 100)]
+    for from in [0, 100.2] {
+        let events = LaunchEvent.list(tracks, from: from, to: 3600, exitedBefore: 3600)
+        #expect(events.map(\.isQuit) == [true, false])
+        #expect(events.map(\.ts) == [100.3, 100.3])
+    }
+    let row = try #require(AppSeries.ranking(tracks, from: 0, to: 3600, bucket: 60, exitedBefore: 3600).first?.processes.first)
+    #expect(row.exited && row.lastSeen == 100.3)
+}
