@@ -30,6 +30,7 @@ enum ProcessReader {
 
         var footprint: UInt64 = 0, diskRead: UInt64 = 0, diskWritten: UInt64 = 0, wakeups: UInt64 = 0, cpu: UInt64 = 0
         guard camx_rusage(pid, &footprint, &diskRead, &diskWritten, &wakeups, &cpu) == 0 else { return nil }
+        let readAt = ProcessInfo.processInfo.systemUptime
 
         let name = cString(info.pbi_name).nonEmpty ?? cString(info.pbi_comm)
         let identity = ProcessIdentity(
@@ -46,7 +47,8 @@ enum ProcessReader {
             diskRead: diskRead,
             diskWritten: diskWritten,
             wakeups: wakeups,
-            translated: stable.translated)
+            translated: stable.translated,
+            readAt: readAt)
     }
 
     /// Path and translated flag cannot change for one identity (pid + start time) unless the process calls exec,

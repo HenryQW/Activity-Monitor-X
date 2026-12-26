@@ -20,13 +20,15 @@ public struct RawProcess: Sendable {
     public let cpuNanos: UInt64
     public let footprint: UInt64
     public let diskRead: UInt64
-    public let diskWritten: UInt64
+    public var diskWritten: UInt64
     public let wakeups: UInt64
     public let translated: Bool
+    /// `systemUptime` when the counters were read.
+    public let readAt: Double
 
     public init(identity: ProcessIdentity, name: String, path: String?, uid: UInt32,
                 cpuNanos: UInt64, footprint: UInt64, diskRead: UInt64, diskWritten: UInt64,
-                wakeups: UInt64, translated: Bool) {
+                wakeups: UInt64, translated: Bool, readAt: Double = 0) {
         self.identity = identity
         self.name = name
         self.path = path
@@ -37,6 +39,7 @@ public struct RawProcess: Sendable {
         self.diskWritten = diskWritten
         self.wakeups = wakeups
         self.translated = translated
+        self.readAt = readAt
     }
 }
 
