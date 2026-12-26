@@ -168,6 +168,10 @@ final class HistoryModel {
     private var requestedAt = 0.0
     private var spanGeneration = 0
     private var loading: Task<Void, Never>?
+    /// Counts the runs of `run()`; the last one owns the data.
+    @ObservationIgnored private var visit = 0
+    /// From the window's close to its next open: nothing loads.
+    @ObservationIgnored private var closed = false
     /// True while nothing on the screen reads the loaded history (`MainWindow.readsHistory`): the interval reload waits.
     /// When something reads it again, it reloads at once if the data is due for a reload.
     @ObservationIgnored var paused = false {
@@ -175,20 +179,35 @@ final class HistoryModel {
     }
     /// The end of the last hour the helper had rolled when the data was read; 0 until a load lands, so a failed one tries again.
     private var hourEnd = 0.0
-    /// The range ends now and its source has enough new rows for a reload.
     func isDue(now: Double = Date().timeIntervalSince1970) -> Bool {
         custom == nil && range.source.isDue(now: now, requestedAt: requestedAt, hourEnd: hourEnd)
     }
 
-    /// Runs while a window is open: reload now, then as often as the range's source gains rows while the window ends now
-    /// and shows on screen. Checks every 15 s, so a range change (which reloads at once) restarts the interval.
+    /// Runs while a window is open: reload now, then when `isDue` while the window shows on screen. Checks every 15 s, so a
+    /// range change (which reloads at once) restarts the interval. When the window closes, the loaded history goes.
     func run() async {
+        visit += 1
+        let visit = visit
+        closed = false
         reload()
-        while !Task.isCancelled {
-            try? await Task.sleep(for: .seconds(15))
+        while (try? await Task.sleep(for: .seconds(15))) != nil {
             if !paused, MainWindowRef.windowShown, isDue() { reload() }
         }
+        // A new time zone draws the window again: its new task can start before this one ends, and owns the data then.
+        if visit == self.visit { release() }
+    }
+
+    /// Nothing reads the history with the window closed: alerts, notifications and the menu bar item have their own reads.
+    private func release() {
         loading?.cancel()
+        loading = nil
+        (generation, spanGeneration, closed) = (generation + 1, spanGeneration + 1, true)
+        (tracks, hidden, otherCache) = ([], [], nil)
+        (rankCache, seriesCache, launchCache) = ([:], [:], [:])
+        (stacked, ranking, apps, sparklines) = ([], [], [], [:])
+        (system, events, changes, baseline) = ([], [], nil, nil)
+        state = .loading
+        Self.log.debug("history released: the window closed")
     }
 
     /// Enters, leaves or refreshes a group together with its metric: one load for both.
@@ -206,7 +225,7 @@ final class HistoryModel {
     func reload() {
         loading?.cancel()
         generation += 1
-        guard range != .live else { return }
+        guard range != .live, !closed else { return }
         let (generation, range, metric, scope, hideQuiet, always) = (generation, range, metric, scope, hidesQuiet, Set(appColors.keys))
         let now = Date().timeIntervalSince1970
         let (begin, until) = custom.map { ($0.lowerBound, $0.upperBound) } ?? (now - range.seconds, now)

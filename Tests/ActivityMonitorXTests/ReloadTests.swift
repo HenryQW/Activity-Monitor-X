@@ -125,4 +125,40 @@ import Testing
         #expect(rank.peak == 90)
         #expect(abs(rank.average - 42) < 4)
     }
+
+    private var isEmpty: Bool {
+        history.state == .loading && history.rank(of: app) == nil && history.stacked.isEmpty && history.ranking.isEmpty
+            && history.system.isEmpty && history.events.isEmpty && history.sparklines.isEmpty
+    }
+
+    /// `run()` is the window's task: it is cancelled when the window closes.
+    @Test func closedWindowHoldsNoHistory() async throws {
+        let open = Task { await history.run() }
+        try await wait("the open window loads") { history.state == .ready && history.rank(of: app) != nil }
+        open.cancel()
+        await open.value
+        #expect(isEmpty)
+
+        // This window closes while its load is in flight, and an alert's metric is set with no window.
+        let short = Task { await history.run() }
+        short.cancel()
+        await short.value
+        history.metric = .memory
+        history.metric = .cpu
+        try await Task.sleep(for: .milliseconds(500))
+        #expect(isEmpty)
+
+        let again = Task { await history.run() }
+        try await wait("the window opened again loads") { history.state == .ready && history.rank(of: app) != nil }
+
+        // A new time zone draws the window again: the old task ends after the new one started.
+        let redrawn = Task { await history.run() }
+        try await Task.sleep(for: .milliseconds(200))
+        again.cancel()
+        await again.value
+        #expect(history.state == .ready && history.rank(of: app) != nil)
+        redrawn.cancel()
+        await redrawn.value
+        #expect(isEmpty)
+    }
 }

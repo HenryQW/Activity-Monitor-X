@@ -174,3 +174,4 @@ Rules:
 - **DAT-5** An alert or a Calendar time that is newer than the loaded data loads the range again when it opens in Apps, so its mark and its apps show (D100).
 - **DAT-6** When a reload moves the range past a part of the selected span, the span keeps the part inside the range; a span outside it is cleared, and the whole range shows (D100).
 - **DAT-7** (user) Live draws every 2 s, on the Disk screen too; the Apps table ranks every 6 s. Each second the helper samples still counts in the averages, sums and peaks, and the chart keeps its 1 s points (D100).
+- **DAT-8** (user) The loaded history goes when the window closes, and loads again when it opens (a spinner shows until then). Alerts, notifications and the menu bar item work with the window closed (D100).
