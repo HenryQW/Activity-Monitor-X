@@ -401,6 +401,96 @@ private func recordedHour(_ base: Double, ends: [Double], asleep: Range<Double> 
         #expect(tracks.map(spans) == [[[0, 1.5 * width, 10], [3 * width, 3 * width + 5, 10], [5.5 * width, 7 * width, 10]]])
     }
 
+    /// Awake from half to 55/60 of a bucket, and a process that starts 2/60 after the wake: its row is as long as it recorded.
+    @Test(arguments: [(HistorySource.minute, "minute", 60.0), (.hour, "hour", 3600)])
+    func lateStartBeforeAGapKeepsItsRow(source: HistorySource, tier: String, width: Double) throws {
+        let start = width * 32 / 60, end = width * 55 / 60, wake = width * 3.5
+        let r = try Rig(lastSeen: 1e9, firstSeen: start)
+        try r.tier("process_\(tier)", 0, cpu: 100, samples: Int(end - start))
+        try r.db.write { db in
+            for (bucket, ticks) in [(0, width / 12), (3, width / 10)] {
+                try db.execute(sql: "INSERT INTO system_\(tier)(bucket, samples) VALUES (?, ?)", arguments: [Double(bucket) * width, Int(ticks)])
+            }
+        }
+        let tracks = try HistoryReader(pool: r.pool).tracks(source: source, from: 0, to: 4 * width, metric: .cpu)
+        #expect(tracks.map(spans) == [[[start, end, 100], [wake, 4 * width, 100]]])
+    }
+
+    /// Minutes awake of a 6 h recording: early, middle and late in their hours and minutes, with one and with many gaps.
+    private static let awakePatterns: [[Range<Double>]] = [
+        [30..<55, 180..<200],
+        [0..<5, 50..<59, 125..<130],
+        [0..<20, 185..<190, 355..<360],
+        [0.5..<2.3, 5.1..<5.4, 9..<10.9, 13.7..<14.2, 17..<17.2, 110..<121, 240..<240.1, 299.5..<300.5],
+    ] + (0..<8).map { seed in
+        var state = UInt64(seed), at = 0.0, ranges: [Range<Double>] = []
+        func rnd() -> Double {
+            state = state &* 6364136223846793005 &+ 1442695040888963407
+            return Double(state >> 11) / Double(1 << 53)
+        }
+        while true {
+            let start = at + rnd() * rnd() * 150, end = start + 0.1 + rnd() * rnd() * 25
+            guard end < 360 else { return ranges }
+            ranges.append(start..<end)
+            at = end
+        }
+    }
+
+    /// No row loses recorded seconds to a gap, and nothing is held in a bucket without a tick.
+    @Test(arguments: awakePatterns) func tiersKeepWhatTheyRecordedAroundGaps(awake: [Range<Double>]) throws {
+        let base = 1_800_000_000.0, end = base + 6 * 3600
+        let path = NSTemporaryDirectory() + "amx-\(UUID().uuidString).sqlite"
+        let db = try Store.openWriter(path: path)
+        let writer = SampleWriter(db: db, path: path, ticksPerCommit: 1000)
+        // In each range, processes that start at its start, 2 min later, in its middle and in its last seconds. Of each
+        // pair, one ends in the range and the other runs on.
+        var lives = [0..<Double.infinity]
+        for r in awake {
+            let (from, to) = (r.lowerBound * 60, r.upperBound * 60)
+            for start in [from, from + 120, (from + to) / 2, to - 12] where start >= from && start < to {
+                lives += [start..<((start + to) / 2), start..<Double.infinity]
+            }
+        }
+        var started: Set<Int> = []
+        for tick in 0..<(6 * 720) {
+            let at = Double(tick) * 5 + 2
+            guard awake.contains(where: { $0.contains(at / 60) }) else { continue }
+            var samples: [ProcessSample] = [], new: [(RawProcess, AppInfo, teamID: String?)] = []
+            for i in lives.indices where lives[i].contains(at) {
+                let id = ProcessIdentity(pid: Int32(i + 1), startTime: 0)
+                samples.append(sample(id, cpu: i % 3 == 0 ? 10 : Double((i + tick) % 7) * 15))
+                if started.insert(i).inserted { new.append(AMXCoreTests.new(id)) }
+            }
+            try writer.write(now: base + at, processes: samples, newProcesses: new, system: SystemSample())
+        }
+        try writer.flush()
+        try Rollup.run(db: db, now: end + 65, policy: RetentionPolicy())
+
+        let reader = HistoryReader(pool: try Store.openReader(path: path), isRunning: { _ in true })
+        for (source, tier, width) in [(HistorySource.minute, "minute", 60.0), (.hour, "hour", 3600)] {
+            let (rows, recorded) = try db.read { db in
+                (try Row.fetchAll(db, sql: "SELECT process_id, bucket, samples, cpu_avg FROM process_\(tier)"),
+                 Set(try Double.fetchAll(db, sql: "SELECT bucket FROM system_\(tier)")))
+            }
+            let tracks = try reader.tracks(source: source, from: base, to: end, metric: .cpu)
+            let slices = Dictionary(uniqueKeysWithValues: tracks.map { ($0.processID, $0.slices) })
+            #expect(!rows.isEmpty)
+            var expected: [Int64: Double] = [:], lost = 0
+            for row in rows {
+                let id: Int64 = row[0], bucket: Double = row[1], seconds: Double = row[2]
+                expected[id, default: 0] += seconds * (row[3] as Double)
+                let shown = slices[id, default: []].reduce(0) { $0 + max(0, min($1.end, bucket + width) - max($1.start, bucket)) }
+                if shown < seconds - 1e-6 { lost += 1 }
+            }
+            #expect(lost == 0, "\(tier) rows shorter than their recorded seconds, of \(rows.count)")
+            #expect(expected.allSatisfy { id, sum in slices[id, default: []].reduce(0) { $0 + $1.value * ($1.end - $1.start) } >= sum - 1e-6 })
+            let empty = stride(from: base, to: end, by: width).filter { !recorded.contains($0) }
+            #expect(!empty.isEmpty)
+            let last = recorded.max()!
+            #expect(tracks.flatMap(\.slices).allSatisfy { s in !empty.contains { $0 < last && s.start < $0 + width && s.end > $0 } })
+        }
+    }
+
     /// The size cap deletes the raw rows that the tiers hold, from the oldest on, and can stop inside a tick: 65 s before the
     /// hour are left directly after its roll, and more when it stops in the middle of an hour.
     @Test(arguments: [3535.0, 1760]) func fullHourAfterRawRowsAreDeleted(cut: Double) throws {
