@@ -24,6 +24,19 @@ private func call(_ tool: String, _ arguments: String) throws -> [String: Any] {
         #expect(points.allSatisfy { abs(($0["value"] as? Double ?? 0) - 40) < 1e-9 })
     }
 
+    /// The raw rows of the first hour are deleted; the minute rows hold both hours.
+    @Test func windowPastTheRawRowsStartsAsRequested() throws {
+        let (context, pool) = try AgentFixture.make()
+        let from = AgentFixture.now - 7200
+        try Store.openWriter(path: pool.path).write { db in
+            try db.execute(sql: "INSERT INTO system_minute(bucket, samples, cpu_avg) VALUES (?, 12, 30)", arguments: [from])
+            try db.execute(sql: "INSERT OR REPLACE INTO meta(key, value) VALUES ('minute_watermark', ?)", arguments: [AgentFixture.now - 60])
+        }
+        let data = try AgentTools.call("top_apps", arguments: Data(#"{"from":"-2h"}"#.utf8), context: context)
+        let out = try #require(try JSONSerialization.jsonObject(with: data) as? [String: Any])
+        #expect(out["from"] as? String == ISO8601DateFormatter().string(from: Date(timeIntervalSince1970: from)))
+    }
+
     @Test func appHistoryUnknownApp() {
         #expect(throws: AgentError.invalid("unknown app: Nope")) { try call("app_history", #"{"app":"Nope"}"#) }
     }

@@ -83,7 +83,10 @@ struct RangeBar: View {
         func text(_ seconds: Double) -> String {
             Date(timeIntervalSince1970: seconds).formatted(Date.FormatStyle().day().month(.abbreviated).hour().minute())
         }
-        return "\(text(span.lowerBound)) to \(text(span.upperBound))\(zone)"
+        let averages = history.minutesBefore.map {
+            ". 1-minute averages before " + Date(seconds: $0).formatted(Date.FormatStyle().hour().minute())
+        }
+        return "\(text(span.lowerBound)) to \(text(span.upperBound))\(zone)\(averages ?? "")"
     }
 
     /// The short window shown: "Since 8:50 PM" for a range ending now ("Since yesterday, 8:50 PM" past midnight, "Since 16 Oct"

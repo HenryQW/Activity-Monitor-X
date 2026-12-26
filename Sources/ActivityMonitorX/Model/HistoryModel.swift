@@ -69,7 +69,7 @@ final class HistoryModel {
         // data), and back to the range Live was entered from (it is still that range's data).
         let back = shown == .live && range == beforeLive.range && custom == beforeLive.custom
         (shown, self.custom) = (range, custom)
-        span = nil
+        (span, minutesBefore) = (nil, nil)
         reload()
         if range != .live && !back { spinnerIfSlow() }
     }
@@ -144,6 +144,8 @@ final class HistoryModel {
     var glossary: Glossary?
     /// Start of the loaded range: its nominal start, or later when recording began inside it.
     private(set) var start = 0.0
+    /// The time before which the loaded range holds 1-minute averages, not the 5 s rows it reads (D103); nil without such a part.
+    private(set) var minutesBefore: Double?
 
     /// `last_seen` reads as a minute's first tick, and amxd commits every few ticks, so a live process can
     /// look up to a minute plus one commit batch old.
@@ -205,7 +207,7 @@ final class HistoryModel {
         (tracks, hidden, otherCache) = ([], [], nil)
         (rankCache, seriesCache, launchCache) = ([:], [:], [:])
         (stacked, ranking, apps, sparklines) = ([], [], [], [:])
-        (system, events, changes, baseline) = ([], [], nil, nil)
+        (system, events, changes, baseline, minutesBefore) = ([], [], nil, nil, nil)
         state = .loading
         Self.log.debug("history released: the window closed")
     }
@@ -267,7 +269,9 @@ final class HistoryModel {
                                               scope: scope, hideQuiet: hideQuiet, usual: true)
                         baseline = Baseline(key: key, at: now, previous: earlier.averages, profile: week.profile)
                     }
+                    let rawStart = try range.source == .raw ? reader.rawStart() : nil
                     return Loaded(tracks: tracks, hidden: hidden, recorded: !all.isEmpty, start: from,
+                           minutesBefore: rawStart.flatMap { $0 > from ? min($0, until) : nil },
                            stacked: AppSeries.stacked(tracks, from: from, to: until, bucket: range.chartBucket, always: always, otherOnly: hidden),
                            system: try reader.system(source: range.source, from: begin, to: until, bucket: range.chartBucket),
                            events: try reader.events(from: from, to: until),
@@ -281,6 +285,7 @@ final class HistoryModel {
             switch result {
             case .success(let loaded):
                 (end, start, loadedBucket, hourEnd) = (until, loaded.start, range.chartBucket, loaded.hourEnd)
+                minutesBefore = loaded.minutesBefore
                 (tracks, hidden, otherCache) = (loaded.tracks, loaded.hidden, nil)
                 (rankCache, seriesCache, launchCache) = ([:], [:], [:])
                 system = loaded.system
@@ -352,10 +357,12 @@ final class HistoryModel {
     }
 
     /// The raw tier over [from, to): Live backfills its first 5 min from the last hour, groups read the last 60 s.
-    func rawTracks(metric: Metric, from: Double, to: Double) async throws -> [ProcessTrack] {
+    /// Also returns the time before which the tracks are 1-minute averages.
+    func rawTracks(metric: Metric, from: Double, to: Double) async throws -> (tracks: [ProcessTrack], minutesBefore: Double?) {
         let pool = try openPool()
         return try await Task.detached {
-            try HistoryReader(pool: pool).tracks(source: .raw, from: from, to: to, metric: metric)
+            let reader = HistoryReader(pool: pool)
+            return (try reader.tracks(source: .raw, from: from, to: to, metric: metric), try reader.rawStart())
         }.value
     }
 
@@ -433,6 +440,7 @@ final class HistoryModel {
         /// The range has data, in the scope or not.
         let recorded: Bool
         let start: Double
+        let minutesBefore: Double?
         let stacked: [SeriesPoint]
         let system: [SystemPoint]
         let events: [EventMark]

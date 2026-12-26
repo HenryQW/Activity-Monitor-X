@@ -19,6 +19,8 @@ final class LiveModel {
     let client: DaemonClient
     /// This visit's tracks, from its snapshots and the raw history before them.
     private var live = LiveTracks(metric: .cpu)
+    /// The time before which the backfill holds 1-minute averages (D103).
+    private(set) var minutesBefore: Double?
     /// `live` scoped to the group, as last built.
     private var tracks: [ProcessTrack] = []
     /// Indices of `tracks` the quiet filter moved into Other.
@@ -97,11 +99,12 @@ final class LiveModel {
     private func loadBackfill() async {
         guard let first = live.start, let latest = live.latest else { return }
         let metric = history.metric
-        let raw = latest + 1 - 300 >= first ? []
-            : (try? await history.rawTracks(metric: metric, from: first - HistoryRange.hour.seconds, to: first)) ?? []
+        let raw = latest + 1 - 300 >= first ? nil
+            : try? await history.rawTracks(metric: metric, from: first - HistoryRange.hour.seconds, to: first)
         // A metric change or a new visit during the read loads its own backfill.
         guard metric == history.metric, first == live.start, let latest = live.latest else { return }
-        live.reset(metric: metric, raw: raw, from: latest + 1 - 300)
+        live.reset(metric: metric, raw: raw?.tracks ?? [], from: latest + 1 - 300)
+        minutesBefore = raw?.minutesBefore
     }
 
     /// Fetches a snapshot now instead of waiting for the next tick (after a Quit).

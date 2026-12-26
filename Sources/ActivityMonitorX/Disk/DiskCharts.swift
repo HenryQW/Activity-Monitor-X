@@ -20,6 +20,8 @@ struct DiskChart: View {
     let points: [DiskPoint]
     /// Seconds per point: the hover time shows seconds below a minute and the day from an hour.
     let bucket: Double
+    /// `HistoryModel.minutesBefore`; nil in Live.
+    let minutesBefore: Double?
     let format: (Double) -> String
     /// The X domain: the screen's range, the same for every chart.
     let xDomain: ClosedRange<Date>
@@ -115,7 +117,7 @@ struct DiskChart: View {
 
     private func bubble(at date: Date) -> some View {
         let rows = values(at: date)
-        return PreviewCard(size: .compact, title: date.formatted(.hover(bucket: bucket)),
+        return PreviewCard(size: .compact, title: date.hoverTitle(bucket: bucket, minutesBefore: minutesBefore),
                            sections: [.init(rows: rows.map { .init(label: $0.series, value: format($0.value)) })])
     }
 }

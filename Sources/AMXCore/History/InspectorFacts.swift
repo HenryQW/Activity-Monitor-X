@@ -142,16 +142,18 @@ public struct LaunchEvent: Sendable, Identifiable {
     public let name: String
     public let isQuit: Bool
 
-    /// Each process's start when in [from, to), and its quit (the end of its last slice) when in [from, to) and the
-    /// process was gone before `exitedBefore`; newest first. A process alive at the window's end has no quit.
+    /// Each process's start when in [from, to), and its quit when in [from, to) and the process was gone before
+    /// `exitedBefore`; newest first. The quit is `lastSeen`, a minute's first tick or the start when that is later, as the
+    /// inspector's process rows and the run bars show it: the process ended before the next minute's first tick, and the
+    /// history holds nothing closer.
     public static func list(_ tracks: [ProcessTrack], from: Double, to: Double, exitedBefore: Double) -> [LaunchEvent] {
         tracks.flatMap { track -> [LaunchEvent] in
             var events: [LaunchEvent] = []
             if track.startTime >= from && track.startTime < to {
                 events.append(LaunchEvent(ts: track.startTime, processID: track.processID, pid: track.pid, name: track.name, isQuit: false))
             }
-            if track.lastSeen < exitedBefore, let end = track.slices.last?.end, end >= from && end < to {
-                events.append(LaunchEvent(ts: end, processID: track.processID, pid: track.pid, name: track.name, isQuit: true))
+            if track.lastSeen < exitedBefore, track.lastSeen >= from && track.lastSeen < to {
+                events.append(LaunchEvent(ts: track.lastSeen, processID: track.processID, pid: track.pid, name: track.name, isQuit: true))
             }
             return events
         }

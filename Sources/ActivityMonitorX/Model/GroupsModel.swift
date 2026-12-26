@@ -39,7 +39,7 @@ final class GroupsModel {
     /// Raw history of the last 60 s, CPU: the processes a rule can match now.
     func recentProcesses() async throws -> [ProcessTrack] {
         let now = Date().timeIntervalSince1970
-        return try await history.rawTracks(metric: .cpu, from: now - 60, to: now)
+        return try await history.rawTracks(metric: .cpu, from: now - 60, to: now).tracks
     }
 
     /// Runs while a window is open: scores now, then every 15 s while it shows on screen, as often as the raw tier gains rows.
@@ -71,7 +71,7 @@ final class GroupsModel {
         guard !groups.isEmpty else { return }
         scoring += 1
         let (generation, groups, now) = (scoring, groups, Date().timeIntervalSince1970)
-        guard let tracks = try? await history.rawTracks(metric: .score, from: now - 60, to: now),
+        guard let tracks = try? await history.rawTracks(metric: .score, from: now - 60, to: now).tracks,
               generation == scoring else { return }
         scores = GroupScores.averages(tracks, groups: groups, from: now - 60, to: now)
     }

@@ -136,21 +136,22 @@ private struct DiskActivityView: View {
         let first = samples.map(\.ts).min() ?? 0
         let xDomain = Date(seconds: first)...Date(seconds: max(samples.map(\.ts).max() ?? 0, first + max(bucket, 1)))
         let throughput = zip(points("Read", \.read), points("Write", \.write)).flatMap { [$0, $1] }
+        let minutesBefore = live ? nil : history.minutesBefore
         return Grid(horizontalSpacing: Layout.section, verticalSpacing: Layout.section) {
             GridRow {
-                DiskChart(title: "Throughput", points: throughput, bucket: bucket, format: Metric.disk.format, xDomain: xDomain)
-                DiskChart(title: "Operations", points: points("Operations", \.iops), bucket: bucket,
+                DiskChart(title: "Throughput", points: throughput, bucket: bucket, minutesBefore: minutesBefore, format: Metric.disk.format, xDomain: xDomain)
+                DiskChart(title: "Operations", points: points("Operations", \.iops), bucket: bucket, minutesBefore: minutesBefore,
                           format: Units.perSecond, xDomain: xDomain)
             }
             GridRow {
-                DiskChart(title: "Latency", points: points("Latency", \.latency), bucket: bucket,
+                DiskChart(title: "Latency", points: points("Latency", \.latency), bucket: bucket, minutesBefore: minutesBefore,
                           format: Units.milliseconds, xDomain: xDomain)
-                DiskChart(title: "Utilisation", points: points("Utilisation", \.util), bucket: bucket,
+                DiskChart(title: "Utilisation", points: points("Utilisation", \.util), bucket: bucket, minutesBefore: minutesBefore,
                           format: Units.percent, xDomain: xDomain, yDomain: 0...100)
             }
             if !live {
                 GridRow {
-                    DiskChart(title: "Free (purgeable not included)", points: free(samples, segments: segments), bucket: bucket, format: Metric.bytes,
+                    DiskChart(title: "Free (purgeable not included)", points: free(samples, segments: segments), bucket: bucket, minutesBefore: minutesBefore, format: Metric.bytes,
                               xDomain: xDomain, yDomain: capacity.map { 0...$0 },
                               rule: capacity.map { ($0, "Capacity \(Metric.bytes($0))") })
                         .gridCellColumns(2)
