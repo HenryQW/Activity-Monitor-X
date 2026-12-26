@@ -30,29 +30,60 @@ public struct Slice: Sendable {
     }
 }
 
+/// What does not change between the runs of one executable: a day has hundreds of thousands of processes with about
+/// 1,000 distinct facts, so the tracks share them.
+final class ProcessFacts: Hashable, Sendable {
+    let name: String
+    let app: AppKey
+    let path: String?
+    let bundleID: String?
+    let teamID: String?
+    let uid: UInt32?
+
+    init(name: String, app: AppKey, path: String?, bundleID: String?, teamID: String?, uid: UInt32?) {
+        (self.name, self.app, self.path, self.bundleID, self.teamID, self.uid) = (name, app, path, bundleID, teamID, uid)
+    }
+
+    static func == (a: ProcessFacts, b: ProcessFacts) -> Bool {
+        (a.name, a.app, a.path, a.bundleID, a.teamID, a.uid) == (b.name, b.app, b.path, b.bundleID, b.teamID, b.uid)
+    }
+
+    /// The name and path tell nearly all facts apart.
+    func hash(into hasher: inout Hasher) {
+        hasher.combine(name)
+        hasher.combine(path)
+    }
+}
+
 public struct ProcessTrack: Sendable {
     public let processID: Int64
     public let pid: Int32
     /// With `pid`, the process identity: a pid alone can be reused.
     public let startTime: Double
-    public let name: String
-    public let app: AppKey
-    /// Executable path; nil when unknown.
-    public let path: String?
     /// `processes.last_seen` (a minute's first tick); for Live tracks, the ts of the last snapshot holding the process.
     public let lastSeen: Double
     public var slices: [Slice]
+    let facts: ProcessFacts
+
+    public var name: String { facts.name }
+    public var app: AppKey { facts.app }
+    /// Executable path; nil when unknown.
+    public var path: String? { facts.path }
     /// The attributed app's bundle ID and the executable's team ID, for group rules.
-    public let bundleID: String?
-    public let teamID: String?
+    public var bundleID: String? { facts.bundleID }
+    public var teamID: String? { facts.teamID }
     /// The owner's uid; nil when unknown.
-    public let uid: UInt32?
+    public var uid: UInt32? { facts.uid }
 
     public init(processID: Int64, pid: Int32, startTime: Double, name: String, app: AppKey, path: String? = nil,
                 lastSeen: Double = 0, slices: [Slice], bundleID: String? = nil, teamID: String? = nil, uid: UInt32? = nil) {
-        (self.processID, self.pid, self.startTime, self.name, self.app, self.path, self.lastSeen, self.slices)
-            = (processID, pid, startTime, name, app, path, lastSeen, slices)
-        (self.bundleID, self.teamID, self.uid) = (bundleID, teamID, uid)
+        self.init(processID: processID, pid: pid, startTime: startTime, lastSeen: lastSeen, slices: slices,
+                  facts: ProcessFacts(name: name, app: app, path: path, bundleID: bundleID, teamID: teamID, uid: uid))
+    }
+
+    init(processID: Int64, pid: Int32, startTime: Double, lastSeen: Double, slices: [Slice], facts: ProcessFacts) {
+        (self.processID, self.pid, self.startTime, self.lastSeen, self.slices, self.facts)
+            = (processID, pid, startTime, lastSeen, slices, facts)
     }
 
     public var candidate: GroupCandidate { GroupCandidate(name: name, path: path, bundleID: bundleID, teamID: teamID) }
@@ -124,14 +155,14 @@ public struct HistoryReader {
         // Stream with positional access: name-based Row copies dominated the 90-day query.
         var builders: [Builder] = []
         try pool.read { db in
-            var slot: [Int64: Int] = [:]
+            var slot: [Int64: Int] = [:], known: Set<ProcessFacts> = []
             let metas = try Row.fetchCursor(db, sql: metaSQL, arguments: [start - 60, end])
             while let r = try metas.next() {
                 let id: Int64 = r[0], name: String = r[3], appPath: String? = r[4], appName: String? = r[5]
                 slot[id] = builders.count
-                let track = ProcessTrack(processID: id, pid: r[1], startTime: r[2], name: name,
-                                         app: AppKey(key: appPath ?? name, name: appName ?? name), path: r[8],
-                                         lastSeen: r[7], slices: [], bundleID: r[9], teamID: r[10], uid: r[11])
+                let facts = known.insert(ProcessFacts(name: name, app: AppKey(key: appPath ?? name, name: appName ?? name), path: r[8],
+                                                      bundleID: r[9], teamID: r[10], uid: r[11])).memberAfterInsert
+                let track = ProcessTrack(processID: id, pid: r[1], startTime: r[2], lastSeen: r[7], slices: [], facts: facts)
                 builders.append(Builder(track: track, firstSeen: r[6]))
             }
             let rows = try Row.fetchCursor(db, sql: sql, arguments: [start - tier.hold, end])

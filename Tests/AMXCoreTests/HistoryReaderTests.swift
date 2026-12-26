@@ -68,6 +68,22 @@ private let testDevice = Device(cores: 10, memory: 17_179_869_184)
         #expect(t.uid == 0)
     }
 
+    @Test func processesWithEqualFactsShareThem() throws {
+        let r = try Rig(lastSeen: 59, bundleId: "com.x")
+        try r.db.write { db in
+            for (pid, name) in [(2, "p"), (3, "q")] {
+                try db.execute(sql: """
+                    INSERT INTO processes(pid, start_time, name, bundle_id, uid, translated, first_seen, last_seen)
+                    VALUES (?, 0, ?, 'com.x', 0, 0, 0, 59)
+                    """, arguments: [pid, name])
+            }
+            try db.execute(sql: "INSERT INTO process_samples(ts, process_id, cpu) SELECT 0, id, 1 FROM processes")
+        }
+        let t = try r.tracks(.hour, .cpu, end: 60).sorted { $0.pid < $1.pid }
+        #expect(t.map(\.name) == ["p", "p", "q"])
+        #expect(t[0].facts === t[1].facts)
+    }
+
     @Test func emptyDatabaseGivesNoTracks() throws {
         let r = try Rig(lastSeen: 0)
         #expect(try r.tracks(.day, .cpu, end: 86_400).isEmpty)
