@@ -3,10 +3,10 @@ import Foundation
 import Testing
 
 @Suite struct ProcessSamplerTests {
-    private func raw(pid: Int32 = 100, cpu: UInt64 = 0, disk: UInt64 = 0, wakeups: UInt64 = 0,
+    private func raw(pid: Int32 = 100, cpu: UInt64 = 0, disk: UInt64 = 0, written: UInt64? = nil, wakeups: UInt64 = 0,
                      translated: Bool = false) -> RawProcess {
         RawProcess(identity: ProcessIdentity(pid: pid, startTime: 1), name: "p", path: nil, uid: 0,
-                   cpuNanos: cpu, footprint: 10, diskRead: disk, diskWritten: disk, wakeups: wakeups,
+                   cpuNanos: cpu, footprint: 10, diskRead: disk, diskWritten: written ?? disk, wakeups: wakeups,
                    translated: translated)
     }
 
@@ -40,6 +40,20 @@ import Testing
         _ = sampler.sample(uptime: 100, raw: [raw()], gpuNanos: [:])
         let s = sampler.sample(uptime: 105, raw: [raw(cpu: 2_500_000_000, disk: 500)], gpuNanos: [:]).samples[0]
         #expect(s.cpu == 50 && s.diskR == 100 && s.diskW == 100)
+    }
+
+    @Test func writtenBelowZeroCountsAsNoChange() {
+        let belowZero = UInt64(bitPattern: -16_384)
+        let sampler = ProcessSampler()
+        func diskW(at second: Double, pid: Int32, written: UInt64) -> Double {
+            sampler.sample(uptime: second, raw: [raw(pid: pid, written: written)], gpuNanos: [:]).samples[0].diskW
+        }
+        #expect(diskW(at: 100, pid: 100, written: 4096) == 0)
+        #expect(diskW(at: 105, pid: 100, written: belowZero) == 0)
+        #expect(diskW(at: 110, pid: 100, written: 12_288) == Double(12_288 - 4096) / 5)
+        // A new process has no earlier count to keep.
+        #expect(diskW(at: 115, pid: 101, written: belowZero) == 0)
+        #expect(diskW(at: 120, pid: 101, written: 5000) == 1000)
     }
 
     @Test func ownProcessIdentityIsStable() throws {
