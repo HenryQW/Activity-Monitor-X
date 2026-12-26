@@ -62,8 +62,8 @@ public enum AgentSQL {
         process_samples(ts, process_id, \(metrics)): raw samples. \
         process_minute and process_hour(bucket, process_id, samples, and <metric>_avg, <metric>_max for each of \
         \(metrics)). Process rows are sparse: a missing row means the last value held, but the \
-        last row of an ended process covers one 5 s tick in process_samples, and samples seconds or until 5 s after last_seen, the later, \
-        in process_minute and process_hour. \
+        last row of an ended process covers one 5 s tick in process_samples, and in process_minute and process_hour samples seconds from the \
+        later of bucket and first_seen, or until 5 s after last_seen when that is later. \
         system_samples(ts, \(Schema.sysMetrics.joined(separator: ", "))); system_minute and system_hour(bucket, \
         samples, <metric>_avg and <metric>_max; \(Schema.maxOnly.sorted().joined(separator: " and ")) have _max only). \
         events(id, ts, kind, severity, process_id, rule, message, value). \

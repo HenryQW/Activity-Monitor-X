@@ -707,3 +707,12 @@ The user was asleep from 02:37. For each decision: the goal, the options, my rec
 - **Call:** A. The helper writes a row for each live process at the first tick of a minute, else only on a change, so only the last row has an unknown end. On one Mac, a row at 20 % or more has its next row one tick later in 99.6 % or more of the cases, so a missing one means that the process ended. All tiers now end it the same way. B and C stay guesses, and D needs a new helper.
 - **Last minute:** a process that ended in the helper's last minute is still open in the database, so an open process keeps its value only while its pid runs. A pid reused within that minute keeps the value too long, as before.
 - **Cost if wrong:** a quiet process loses up to 55 s of its last minute, as in the rollup; `HistoryReader.stream` only, no stored data changes.
+
+## D102: A quit has the time that its process was last seen (review fix)
+
+- **Goal (user):** fix the small faults that the review of D101 found. Launch History took a quit from the end of the last slice, which D101 moved: the list, the process row and the run bar of one process could show different minutes.
+- **Options:** A, `last_seen` everywhere, with a hint that says how early it can be; B, a range ("10:42 to 10:43") in each row; C, the exact end from the helper.
+- **Call:** A. The process ended after `last_seen` and before the first tick of the next minute, and the history holds nothing closer. The rows show hours and minutes, and that is the minute of `last_seen`. B makes each row longer for the same fact, and C needs a new helper.
+- **Not before the start:** the helper takes the time of a tick before it reads the processes, so a process seen in one tick only can have a `last_seen` before its start. `ProcessTrack` takes the later of the two, for the list, the process row and the bar.
+- **Short runs:** a bar is at least one chart bucket wide, but its card and VoiceOver give the recorded end. A run seen in one tick only has the length "up to 1 min", because "0 sec" would be wrong. A click still selects the drawn width.
+- **Cost if wrong:** `ProcessTrack.lastSeen`, `LaunchEvent.list`, the bar's card and two hints; no stored data changes.
