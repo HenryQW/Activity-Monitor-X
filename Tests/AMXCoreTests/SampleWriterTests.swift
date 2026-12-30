@@ -109,6 +109,38 @@ private struct Rig {
         #expect(try r.lastSeen(idA) == 121)
     }
 
+    /// Bytes that come after the end go to the last row, which covers one tick: nothing else of the process changes.
+    @Test func lateNetGoesToTheLastRowOnly() throws {
+        func run(late: Bool) throws -> (rows: [ProcessSampleRecord], minute: Row?, lastSeen: Double?) {
+            let r = try Rig(ticksPerCommit: 3)
+            var p = sample(cpu: 40)
+            p.netIn = 1000
+            try r.tick(121, [sample()], new: [idA])
+            try r.tick(126, [p])
+            for (i, now) in [131.0, 136, 180, 185].enumerated() {
+                try r.writer.write(now: now, processes: [], newProcesses: [], system: SystemSample(),
+                                   lateNet: late && i < 2 ? [idA: (10_000, 500), idB: (7, 7)] : [:])
+            }
+            try r.tick(250, [])
+            try r.writer.flush()
+            try Rollup.run(db: r.db, now: 250, policy: RetentionPolicy())
+            return try r.db.read {
+                (try ProcessSampleRecord.order(Column("ts")).fetchAll($0), try Row.fetchOne($0, sql: "SELECT * FROM process_minute"),
+                 try Double.fetchOne($0, sql: "SELECT last_seen FROM processes"))
+            }
+        }
+        let (with, without) = (try run(late: true), try run(late: false))
+        #expect(with.rows.map(\.netIn) == [0, 5000] && with.rows.map(\.netOut) == [0, 200])
+        #expect(without.rows.map(\.netIn) == [0, 1000])
+        #expect(with.rows.map(\.ts) == without.rows.map(\.ts) && with.rows.map(\.cpu) == without.rows.map(\.cpu))
+        #expect(with.lastSeen == without.lastSeen)
+        let (a, b) = (try #require(with.minute), try #require(without.minute))
+        for column in ["bucket", "samples", "cpu_avg", "cpu_max", "mem_avg", "disk_r_avg", "energy_avg"] {
+            #expect(a[column] as Double == b[column] as Double)
+        }
+        #expect((a["net_in_avg"] as Double) * (a["samples"] as Double) == 25_000)
+    }
+
     @Test func newWriterClosesOpenProcessesAndReopensLiveOnes() throws {
         let r = try Rig()
         let idC = ProcessIdentity(pid: 12, startTime: 102)

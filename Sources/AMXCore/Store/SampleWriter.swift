@@ -23,6 +23,7 @@ public final class SampleWriter {
         let newProcesses: [(RawProcess, AppInfo, teamID: String?)]
         let system: SystemSample
         let events: [EventDraft]
+        let lateNet: [ProcessIdentity: (bytesIn: Double, bytesOut: Double)]
     }
 
     /// What the next tick compares against; applied only after its transaction commits.
@@ -33,6 +34,8 @@ public final class SampleWriter {
         var lastSeen: [ProcessIdentity: Double] = [:]
         /// `last_seen` of the processes that ended in the minute of the last tick, by id.
         var ended: [Int64: Double] = [:]
+        /// The last row of each process that ended, for the network bytes that come after its end.
+        var lastRow: [ProcessIdentity: (id: Int64, ts: Double)] = [:]
         var minute: Int?
     }
 
@@ -71,8 +74,10 @@ public final class SampleWriter {
 
     public func write(now: Double, processes: [ProcessSample],
                       newProcesses: [(RawProcess, AppInfo, teamID: String?)], system: SystemSample,
-                      events: [EventDraft] = []) throws {
-        queued.append(Tick(now: now, processes: processes, newProcesses: newProcesses, system: system, events: events))
+                      events: [EventDraft] = [],
+                      lateNet: [ProcessIdentity: (bytesIn: Double, bytesOut: Double)] = [:]) throws {
+        queued.append(Tick(now: now, processes: processes, newProcesses: newProcesses, system: system, events: events,
+                           lateNet: lateNet))
         if queued.count >= ticksPerCommit { try flush() }
     }
 
@@ -132,7 +137,17 @@ public final class SampleWriter {
         let live = Set(tick.processes.map(\.identity))
         var inserts = pending.filter { live.contains($0.key) }
         for n in tick.newProcesses { inserts[n.0.identity] = n }
-        for (identity, id) in s.ids where !live.contains(identity) { s.ended[id] = s.lastSeen[identity]! }
+        for (identity, id) in s.ids where !live.contains(identity) {
+            s.ended[id] = s.lastSeen[identity]!
+            if let last = s.last[identity] { s.lastRow[identity] = (id, last.ts) }
+        }
+        // The last row of a process covers one tick (see Rollup), so this adds the exact bytes and moves no end.
+        for (identity, bytes) in tick.lateNet {
+            guard let row = s.lastRow[identity] else { continue }
+            try ProcessSampleRecord.filter(Column("ts") == row.ts && Column("process_id") == row.id)
+                .updateAll(db, Column("net_in") += bytes.bytesIn / AMX.tick, Column("net_out") += bytes.bytesOut / AMX.tick)
+        }
+        s.lastRow = s.lastRow.filter { abs(now - $0.value.ts) <= 120 && !live.contains($0.key) }
         for (raw, app, teamID) in inserts.values {
             let record = ProcessRecord(
                 pid: raw.identity.pid, startTime: raw.identity.startTime, name: raw.name, path: raw.path,
