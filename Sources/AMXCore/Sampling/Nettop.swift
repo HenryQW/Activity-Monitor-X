@@ -33,14 +33,15 @@ public final class NettopStream: @unchecked Sendable {
     public struct Launched {
         let handle: FileHandle
         let terminate: () -> Void
-        let keepAlive: Any?  // objects that must outlive the launch, e.g. nettop's stdin pipe
-        public init(handle: FileHandle, keepAlive: Any? = nil, terminate: @escaping () -> Void) {
+        public init(handle: FileHandle, terminate: @escaping () -> Void) {
             self.handle = handle
-            self.keepAlive = keepAlive
             self.terminate = terminate
         }
     }
 
+    /// Minutes, not seconds: nettop fills a pipe buffer of about 16 KB before it writes, so blocks come in bursts
+    /// (20 s apart with 75 processes), further apart with fewer sockets.
+    static let stallLimit = Int(180 / AMX.tick)
     private static let log = Logger(subsystem: "com.henryqw.activitymonitorx.daemon", category: "nettop")
     private let launch: () -> Launched?
     private let clock: () -> Date
@@ -49,6 +50,7 @@ public final class NettopStream: @unchecked Sendable {
     private var generation = 0
     private var running = false
     private var active: Launched?
+    private var ratelessCalls = 0
     private var current: (at: Date, rows: [Substring])?
     // Last two complete blocks: receive time (for staleness) and nettop's sample time (for rates).
     private var complete: [(at: Date, sampled: TimeInterval, counters: Counters)] = []
@@ -75,7 +77,10 @@ public final class NettopStream: @unchecked Sendable {
             log.error("cannot launch nettop: \(error.localizedDescription, privacy: .public)")
             return nil
         }
-        return Launched(handle: pipe.fileHandleForReading, keepAlive: stdin, terminate: { p.terminate() })
+        return Launched(handle: pipe.fileHandleForReading, terminate: {
+            p.terminate()
+            try? stdin.fileHandleForWriting.close()  // Foundation keeps an ended Process, and so its pipes
+        })
     }
 
     public func start() {
@@ -110,7 +115,10 @@ public final class NettopStream: @unchecked Sendable {
             if let l = launch() {
                 lock.lock()
                 let ok = generation == gen
-                if ok { active = l }
+                if ok {
+                    active = l
+                    ratelessCalls = 0
+                }
                 lock.unlock()
                 guard ok else {
                     l.terminate()
@@ -157,18 +165,29 @@ public final class NettopStream: @unchecked Sendable {
 
     /// Bytes per second since the previous block. A pid not alive, or whose identity changed since the
     /// previous call, gets no rate. No rates when the newest block is over 12 s old (nettop stalled), or when the
-    /// blocks' local times are not about 5 s apart (a DST change or a clock step).
+    /// blocks' local times are not about 5 s apart (a DST change or a clock step). After `stallLimit` such calls in
+    /// a row, ends nettop, and the read loop starts a new one.
     public func rates(alive: [Int32: ProcessIdentity]) -> [Int32: (inPerSec: Double, outPerSec: Double)] {
         lock.lock()
         defer { lock.unlock() }
         let before = previousAlive
         previousAlive = alive
-        guard complete.count == 2, clock().timeIntervalSince(complete[1].at) <= 12 else { return [:] }
+        func noRates() -> [Int32: (inPerSec: Double, outPerSec: Double)] {
+            ratelessCalls += 1
+            if ratelessCalls == Self.stallLimit {
+                Self.log.error("no rates in \(Self.stallLimit) calls, ending nettop")
+                ratelessCalls = 0
+                active?.terminate()
+            }
+            return [:]
+        }
+        guard complete.count == 2, clock().timeIntervalSince(complete[1].at) <= 12 else { return noRates() }
         let (old, new) = (complete[0], complete[1])
         // nettop block-buffers its pipe, so several blocks can arrive in one read: receive times are no clock.
         var dt = new.sampled - old.sampled
         if dt < 0 { dt += 86_400 }  // midnight
-        guard (2.5...10).contains(dt) else { return [:] }
+        guard (2.5...10).contains(dt) else { return noRates() }
+        ratelessCalls = 0
         var out: [Int32: (inPerSec: Double, outPerSec: Double)] = [:]
         for (pid, now) in new.counters {
             guard let was = old.counters[pid], let id = alive[pid], before[pid].map({ $0 == id }) ?? true

@@ -141,14 +141,89 @@ import Testing
             Thread.sleep(forTimeInterval: 0.05)
         }
         pipe.fileHandleForWriting.write(Data("\(Self.header)\n".utf8))
-        let deadline = Date().addingTimeInterval(60)
-        var r = s.rates(alive: [77: id(start: 1)])
-        while r.isEmpty && Date() < deadline {
-            Thread.sleep(forTimeInterval: 0.02)
-            r = s.rates(alive: [77: id(start: 1)])
-        }
+        let r = firstRate(s)
         #expect(attempts.withLock { $0 } == 2)
-        #expect(r[77] != nil)
+        #expect(r != nil)
+    }
+
+    private func firstRate(_ s: NettopStream) -> (inPerSec: Double, outPerSec: Double)? {
+        var pause = 0.02
+        for _ in 1..<min(14, NettopStream.stallLimit) {
+            if let r = s.rates(alive: [77: id(start: 1)])[77] { return r }
+            Thread.sleep(forTimeInterval: pause)
+            pause *= 2
+        }
+        return nil
+    }
+
+    @Test func stalledRunEndsAndTheNextStartsFromABaseline() throws {
+        let pipes = [Pipe(), Pipe()]
+        let launches = OSAllocatedUnfairLock(initialState: 0)
+        let ended = OSAllocatedUnfairLock(initialState: false)
+        let clock = OSAllocatedUnfairLock(initialState: (now: Date(timeIntervalSince1970: 0), reads: 0))
+        let s = NettopStream(retryDelay: 0.01, launch: {
+            let n = launches.withLock { $0 += 1; return $0 }
+            guard n <= pipes.count else { return nil }
+            return NettopStream.Launched(handle: pipes[n - 1].fileHandleForReading, terminate: {
+                ended.withLock { $0 = true }
+                try? pipes[n - 1].fileHandleForWriting.close()
+            })
+        }, clock: { clock.withLock { $0.reads += 1; return $0.now } })
+        func write(_ run: Int, _ lines: String...) {
+            pipes[run].fileHandleForWriting.write(Data(lines.map { $0 + "\n" }.joined().utf8))
+        }
+        func wait(_ done: () -> Bool) {
+            let deadline = Date().addingTimeInterval(60)
+            while !done() && Date() < deadline { Thread.sleep(forTimeInterval: 0.02) }
+        }
+        s.start()
+        defer { s.stop() }
+
+        write(0, Self.header, Self.row(0, 1000, 100), Self.header, Self.row(1, 6000, 600), Self.header)
+        try #require(firstRate(s)?.inPerSec == 1000)
+        clock.withLock { $0.now += 13 }
+        for _ in 1..<NettopStream.stallLimit { #expect(s.rates(alive: [77: id(start: 1)]).isEmpty) }
+        #expect(!ended.withLock { $0 })
+        #expect(s.rates(alive: [77: id(start: 1)]).isEmpty)
+        try #require(ended.withLock { $0 })
+        wait { launches.withLock { $0 } == 2 }
+        try #require(launches.withLock { $0 } == 2)
+
+        let firstBlockTaken = clock.withLock { $0.reads } + 4
+        write(1, Self.header, Self.row(2, 1_000_000, 500_000), Self.header, Self.row(3, 1_010_000, 501_000))
+        wait { clock.withLock { $0.reads } >= firstBlockTaken }
+        try #require(clock.withLock { $0.reads } >= firstBlockTaken)
+        #expect(s.rates(alive: [77: id(start: 1)]).isEmpty)
+        write(1, Self.header)
+        let r = firstRate(s)
+        #expect(r?.inPerSec == 2000)
+        #expect(r?.outPerSec == 200)
+    }
+
+    @Test func endedNettopsLeaveNoOpenPipe() {
+        func openPipes() -> Int {
+            (0..<getdtablesize()).count { fd in
+                var st = stat()
+                return fstat(fd, &st) == 0 && st.st_mode & S_IFMT == S_IFIFO
+            }
+        }
+        func wait(_ done: () -> Bool) {
+            let deadline = Date().addingTimeInterval(60)
+            while !done() && Date() < deadline { Thread.sleep(forTimeInterval: 0.02) }
+        }
+        let before = openPipes()
+        let launches = OSAllocatedUnfairLock(initialState: 0)
+        let s = NettopStream(retryDelay: 0.01) {
+            guard launches.withLock({ $0 += 1; return $0 }) <= 5, let l = NettopStream.launchNettop() else { return nil }
+            l.terminate()
+            return l
+        }
+        s.start()
+        defer { s.stop() }
+        wait { launches.withLock { $0 } > 5 }
+        // Pipes of earlier tests can still close here, so the count can go below `before`.
+        wait { openPipes() <= before }
+        #expect(openPipes() <= before)
     }
 }
 
