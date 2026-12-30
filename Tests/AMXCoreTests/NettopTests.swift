@@ -47,7 +47,6 @@ import Testing
         #expect(p.rate(7) == nil)
     }
 
-    /// The gap of 20 s leaves bytes for later ticks; the end of the run drops them.
     @Test func runEndClearsRates() throws {
         func waiting() throws -> PipedRuns {
             let p = PipedRuns(1)
@@ -137,23 +136,20 @@ import Testing
     }
 }
 
-/// Blocks and ticks of one run on a clock that the test moves. `total` is what the daemon stores: rate x tick time.
+/// Blocks and ticks on a clock that the test moves; `total` is what the daemon stores, rate x tick time.
 private final class Feed {
     private var now = 0.0
     private(set) var total: [ProcessIdentity: Double] = [:]
     private(set) var peak = 0.0
     private lazy var stream = NettopStream(launch: { nil }, clock: { [unowned self] in now })
 
-    /// `sent` is nettop's own time of a block that arrives late.
-    func block(_ at: Double, sent: Int? = nil, _ bytesIn: [Int32: UInt64]) {
-        let sent = sent ?? Int(at)
+    func block(_ at: Double, _ bytesIn: [Int32: UInt64]) {
         stream.ingest(line: "time,,bytes_in,bytes_out,", at: at)
         for (pid, n) in bytesIn {
-            stream.ingest(line: String(format: "12:%02d:%02d.000000,x.\(pid),\(n),0,", sent / 60, sent % 60), at: at)
+            stream.ingest(line: "12:00:00.000000,x.\(pid),\(n),0,", at: at)
         }
     }
 
-    /// False when the tick gets no rates.
     @discardableResult func tick(_ at: Double, _ alive: ProcessIdentity...) -> Bool {
         let dt = at - now
         now = at
@@ -169,13 +165,11 @@ private final class Feed {
     func received(_ id: ProcessIdentity) -> Double { (total[id] ?? 0).rounded() }
 }
 
-/// Runs of nettop over pipes, with a clock that the test moves.
 private final class PipedRuns {
     private let pipes: [Pipe]
     private let state = OSAllocatedUnfairLock(initialState: (now: 0.0, reads: 0, launches: 0, ended: false))
     let stream: NettopStream
 
-    /// The first `failed` launches and those after the last run give nil.
     init(_ runs: Int, failed: Int = 0) {
         let pipes = (0..<runs).map { _ in Pipe() }
         self.pipes = pipes
@@ -200,7 +194,6 @@ private final class PipedRuns {
         while !done() && Date() < deadline { Thread.sleep(forTimeInterval: 0.02) }
     }
 
-    /// Returns when the stream has the whole block: it reads the clock for the empty line only after the row.
     func block(_ at: Double, run: Int = 0, _ bytesIn: UInt64, _ bytesOut: UInt64 = 0) {
         let before = state.withLock { $0.now = at; return $0.reads }
         let row = String(format: "12:%02d:%02d.000000,x.77,\(bytesIn),\(bytesOut),", Int(at) / 60, Int(at) % 60)
@@ -213,7 +206,6 @@ private final class PipedRuns {
         return stream.rates(alive: [77: ProcessIdentity(pid: 77, startTime: 1)])[77]
     }
 
-    /// The end of the output of a run that nobody terminated.
     func close(_ run: Int) { try? pipes[run].fileHandleForWriting.close() }
 }
 
@@ -221,14 +213,13 @@ extension NettopTests {
     private static let a = ProcessIdentity(pid: 77, startTime: 1)
     private static let b = ProcessIdentity(pid: 88, startTime: 2)
 
-    /// Under load, several blocks arrive in one read, after ticks that saw none.
     @Test func burstBetweenTwoTicksLosesNothing() {
         let f = Feed()
         f.block(0, [77: 1000])
         f.tick(2, Self.a)
         f.block(5, [77: 6000])
         for t in [7.0, 12, 17] { f.tick(t, Self.a) }
-        for i in 2...4 { f.block(20 + Double(i) / 1000, sent: i * 5, [77: UInt64(1000 + 5000 * i)]) }
+        for i in 2...4 { f.block(20 + Double(i) / 1000, [77: UInt64(1000 + 5000 * i)]) }
         f.tick(22, Self.a)
         for t in [25.0, 30] {
             f.block(t, [77: 21_000])
@@ -239,7 +230,6 @@ extension NettopTests {
         #expect(f.peak <= 2000)
     }
 
-    /// Block 3 arrives after its tick, so one tick sees no block and the next sees two.
     @Test func jitterBetweenBlocksAndTicksLosesNothing() {
         let f = Feed()
         f.block(0, [77: 0])
@@ -248,7 +238,7 @@ extension NettopTests {
         for (i, n) in [(1, 5000), (2, 25_000), (4, 29_000), (5, 37_000), (6, 39_000)] as [(Int, UInt64)] {
             if i == 4 {
                 if !f.tick(17, Self.a) { empty += 1 }
-                f.block(17.5, sent: 15, [77: 26_000])
+                f.block(17.5, [77: 26_000])
             }
             f.block(Double(i) * 5, [77: n])
             if !f.tick(Double(i) * 5 + 2, Self.a) { empty += 1 }
@@ -270,7 +260,6 @@ extension NettopTests {
         #expect(f.peak <= 20_001)
     }
 
-    /// b starts after the baseline, so all its bytes are new. c ran before it, so its first row holds old bytes.
     @Test func newProcessCountsFromZero() {
         let c = ProcessIdentity(pid: 99, startTime: 1)
         let f = Feed()
@@ -288,7 +277,6 @@ extension NettopTests {
         #expect(f.received(c) == 1000)
     }
 
-    /// A slow process pass can end before a process starts, and its row can still come before the tick.
     @Test func rowBeforeItsProcessIsSampledIsNoBaseline() {
         let f = Feed()
         f.block(0, [77: 1])
@@ -312,7 +300,6 @@ extension NettopTests {
         #expect(f.received(Self.a) == 15_000)
     }
 
-    /// The pid changes hands on a tick without a new block; the next row must not count from the old process.
     @Test func reusedPidStartsAtItsFirstRow() {
         let new = ProcessIdentity(pid: 77, startTime: 9)
         let f = Feed()
@@ -331,7 +318,6 @@ extension NettopTests {
         #expect(f.received(new) == 1000)
     }
 
-    /// The clock goes back 1 h and nettop stalls: the last rate must not repeat, and the run must end.
     @Test func stallAfterBackStepOfTheClockEndsTheRun() throws {
         let p = PipedRuns(1)
         for i in 0...2 {

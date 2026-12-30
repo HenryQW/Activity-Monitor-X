@@ -32,7 +32,6 @@ public final class NettopStream: @unchecked Sendable {
         }
     }
 
-    /// Minutes, not seconds: a loaded Mac can delay the blocks.
     static let stallLimit = Int(180 / AMX.tick)
     private static let log = Logger(subsystem: "com.henryqw.activitymonitorx.daemon", category: "nettop")
     private let launch: () -> Launched?
@@ -45,14 +44,11 @@ public final class NettopStream: @unchecked Sendable {
     private var run = Run()
     private var lastCall: TimeInterval?
 
-    /// What one nettop sent. A new run starts empty: its blocks must not pair with those of the run before.
     private struct Run {
-        /// The block that arrives now, and the one before it. `at` is the receive time.
         var current: (at: TimeInterval, rows: [Substring])?
         var previous: (at: TimeInterval, rows: [Substring])?
         var usedAt: TimeInterval?
-        /// The processes alive when the last block was used.
-        var alive: [Int32: ProcessIdentity] = [:]
+        var aliveAtLastUse: [Int32: ProcessIdentity] = [:]
         var counters: Counters = [:]
         var atBaseline: Set<ProcessIdentity> = []
         /// Bytes not yet given as a rate, and the time that they cover.
@@ -201,28 +197,27 @@ public final class NettopStream: @unchecked Sendable {
         return out
     }
 
-    /// Adds the bytes since the last used block to `pending`.
     private func use(_ block: (at: TimeInterval, rows: [Substring]), alive: [Int32: ProcessIdentity]) {
         let rows = NettopParser.parseBlock(block.rows)
         if let usedAt = run.usedAt {
             run.pendingTime += block.at - usedAt
             for (pid, now) in rows {
-                // A process that started after `alive` was read counts from its next block.
+                // A process that started after `alive` was read has no baseline yet: its next row counts from 0.
                 guard alive[pid] != nil || run.counters[pid] != nil else { continue }
                 let was = run.counters.updateValue(now, forKey: pid)
-                guard let id = alive[pid], run.alive[pid] ?? id == id, was != nil || !run.atBaseline.contains(id)
+                guard let id = alive[pid], run.aliveAtLastUse[pid] ?? id == id, was != nil || !run.atBaseline.contains(id)
                 else { continue }
                 let from = was ?? (0, 0), sum = run.pending[id] ?? (0, 0)
                 run.pending[id] = (sum.bytesIn + Double(now.bytesIn - min(from.bytesIn, now.bytesIn)),
                                    sum.bytesOut + Double(now.bytesOut - min(from.bytesOut, now.bytesOut)))
             }
-            // A block can be cut short, so a live process keeps its counter when its row is missing.
+            // A live process whose row is missing keeps its counter, or its next row would count from 0.
             run.counters = run.counters.filter { alive[$0.key] != nil || rows[$0.key] != nil }
         } else {
             run.counters = rows
             run.atBaseline = Set(alive.values)
         }
         run.usedAt = block.at
-        run.alive = alive
+        run.aliveAtLastUse = alive
     }
 }
