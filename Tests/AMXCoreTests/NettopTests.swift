@@ -214,15 +214,16 @@ import Testing
         let before = openPipes()
         let launches = OSAllocatedUnfairLock(initialState: 0)
         let s = NettopStream(retryDelay: 0.01) {
-            guard launches.withLock({ $0 += 1; return $0 }) <= 3, let l = NettopStream.launchNettop() else { return nil }
+            guard launches.withLock({ $0 += 1; return $0 }) <= 5, let l = NettopStream.launchNettop() else { return nil }
             l.terminate()
             return l
         }
         s.start()
         defer { s.stop() }
-        wait { launches.withLock { $0 } > 3 }
-        wait { openPipes() == before }
-        #expect(openPipes() == before)
+        wait { launches.withLock { $0 } > 5 }
+        // Pipes of earlier tests can still close here, so the count can go below `before`.
+        wait { openPipes() <= before }
+        #expect(openPipes() <= before)
     }
 }
 
