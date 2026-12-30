@@ -55,6 +55,8 @@ public final class NettopStream: @unchecked Sendable {
     private struct Run {
         var current: (at: TimeInterval, rows: [Substring])?
         var previous: (at: TimeInterval, rows: [Substring])?
+        /// Kept until the first call, which can come after the second block.
+        var baseline: (at: TimeInterval, rows: [Substring])?
         var usedAt: TimeInterval?
         var atBaseline: [Int32: ProcessIdentity] = [:]
         /// The last process that a tick saw for a pid, up to 60 s ago: the first row can come after its end.
@@ -171,6 +173,7 @@ public final class NettopStream: @unchecked Sendable {
         defer { lock.unlock() }
         if line == Self.header {
             run.previous = run.current
+            if run.usedAt == nil, run.baseline == nil { run.baseline = run.current }
             run.current = (time, [])
         } else if !line.isEmpty {
             run.current?.rows.append(Substring(line))
@@ -193,6 +196,10 @@ public final class NettopStream: @unchecked Sendable {
         let newest = run.current.flatMap { now - $0.at >= 1 ? $0 : nil } ?? run.previous
         if let newest, newest.at > run.usedAt ?? -.infinity {
             run.callsWithoutBlock = 0
+            if run.usedAt == nil, let first = run.baseline, first.at < newest.at {
+                use(first, alive: alive, ended: &out.ended)
+            }
+            run.baseline = nil
             use(newest, alive: alive, ended: &out.ended)
         } else {
             run.callsWithoutBlock += 1
@@ -246,8 +253,10 @@ public final class NettopStream: @unchecked Sendable {
                        bytesOut: Double(counter.bytesOut - min(from.bytesOut, counter.bytesOut)))
             run.pending = (run.pending.bytesIn + new.bytesIn, run.pending.bytesOut + new.bytesOut)
             var e = run.entries[pid] ?? Entry(counter: counter, rowAt: block.at)
-            // Without an owner only the bytes of this block wait: a later process with this pid must not get older ones.
-            let kept = e.owner == nil && id == nil ? (bytesIn: 0, bytesOut: 0) : e.pending
+            // Without an owner only the bytes of this block wait, and a lower counter is a new process: a process must
+            // not get the bytes of an earlier one with its pid.
+            let reset = counter.bytesIn < e.counter.bytesIn || counter.bytesOut < e.counter.bytesOut
+            let kept = e.owner == nil && (id == nil || reset) ? (bytesIn: 0, bytesOut: 0) : e.pending
             e.pending = (kept.bytesIn + new.bytesIn, kept.bytesOut + new.bytesOut)
             (e.counter, e.rowAt, e.owner) = (counter, block.at, id ?? e.owner)
             run.entries[pid] = e

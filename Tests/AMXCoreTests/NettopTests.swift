@@ -432,10 +432,33 @@ extension NettopTests {
         f.tick(7, Self.a)
         f.block(10, [77: 1, 88: 5_000_000])
         f.tick(12, Self.a)
-        f.block(15, [77: 1, 88: 100])
+        f.block(15, [77: 1, 88: 5_002_000])  // no drop, so only the time says that the 5 MB are older
         for t in [17.0, 22] { f.tick(t, Self.a, Self.b) }
-        #expect(f.received(Self.b) == 0)
-        #expect(f.receivedByMac == 5_000_000)
+        #expect(f.received(Self.b) == 2000)
+        #expect(f.receivedByMac == 5_002_000)
+    }
+
+    @Test func bytesOfAnUnseenProcessStayOutOfTheNextOneWithItsPid() {
+        let f = Feed()
+        f.block(0, [77: 1])
+        f.tick(2, Self.a)
+        f.block(5, [77: 1, 88: 5_000_000])
+        f.tick(7, Self.a)
+        f.block(10, [77: 1, 88: 100])
+        f.tick(12, Self.a, Self.b)
+        f.block(15, [77: 1, 88: 2100])
+        for t in [17.0, 22] { f.tick(t, Self.a, Self.b) }
+        #expect(f.received(Self.b) == 2000)
+        #expect(f.receivedByMac == 5_002_000)
+    }
+
+    @Test func lateFirstCallCountsFromTheFirstBlock() {
+        let f = Feed()
+        f.block(0, [77: 1000])
+        f.block(5, [77: 6000])
+        for t in [7.0, 12, 17] { f.tick(t, Self.a) }
+        #expect(f.received(Self.a) == 5000)
+        #expect(f.receivedByMac == 5000)
     }
 
     /// An unflushed pipe gives its first bytes only when nettop has filled a 16 KB buffer.
