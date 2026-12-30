@@ -16,13 +16,6 @@ public enum NettopParser {
         }
         return out
     }
-
-    /// nettop's own sample time of a row, `HH:MM:SS.ffffff` local time, as seconds since midnight.
-    public static func sampleTime(_ row: Substring) -> TimeInterval? {
-        let f = row.prefix(while: { $0 != "," }).split(separator: ":")
-        guard f.count == 3, let h = Double(f[0]), let m = Double(f[1]), let s = Double(f[2]) else { return nil }
-        return h * 3600 + m * 60 + s
-    }
 }
 
 /// One long-running `nettop`; blocks of cumulative per-pid counters arrive every 5 s.
@@ -39,8 +32,7 @@ public final class NettopStream: @unchecked Sendable {
         }
     }
 
-    /// Minutes, not seconds: nettop fills a pipe buffer of about 16 KB before it writes, so blocks come in bursts
-    /// (20 s apart with 75 processes), further apart with fewer sockets.
+    /// Minutes, not seconds: a loaded Mac can delay the blocks.
     static let stallLimit = Int(180 / AMX.tick)
     private static let log = Logger(subsystem: "com.henryqw.activitymonitorx.daemon", category: "nettop")
     private let launch: () -> Launched?
@@ -50,11 +42,24 @@ public final class NettopStream: @unchecked Sendable {
     private var generation = 0
     private var running = false
     private var active: Launched?
-    private var ratelessCalls = 0
-    private var current: (at: TimeInterval, rows: [Substring])?
-    // Last two complete blocks: receive time (for staleness) and nettop's sample time (for rates).
-    private var complete: [(at: TimeInterval, sampled: TimeInterval, counters: Counters)] = []
-    private var previousAlive: [Int32: ProcessIdentity] = [:]
+    private var run = Run()
+    private var lastCall: TimeInterval?
+
+    /// What one nettop sent. A new run starts empty: its blocks must not pair with those of the run before.
+    private struct Run {
+        /// The block that arrives now, and the one before it. `at` is the receive time.
+        var current: (at: TimeInterval, rows: [Substring])?
+        var previous: (at: TimeInterval, rows: [Substring])?
+        var usedAt: TimeInterval?
+        /// The processes alive when the last block was used.
+        var alive: [Int32: ProcessIdentity] = [:]
+        var counters: Counters = [:]
+        var atBaseline: Set<ProcessIdentity> = []
+        /// Bytes not yet given as a rate, and the time that they cover.
+        var pending: [ProcessIdentity: (bytesIn: Double, bytesOut: Double)] = [:]
+        var pendingTime: TimeInterval = 0
+        var callsWithoutBlock = 0
+    }
 
     public init(retryDelay: TimeInterval = 2, launch: @escaping () -> Launched? = NettopStream.launchNettop,
                 clock: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }) {
@@ -68,6 +73,8 @@ public final class NettopStream: @unchecked Sendable {
         let p = Process()
         p.executableURL = URL(fileURLWithPath: "/usr/bin/nettop")
         p.arguments = ["-P", "-x", "-J", "bytes_in,bytes_out", "-L", "0", "-s", "5"]
+        // Without it nettop fills a pipe buffer of 16 KB before it writes, so its blocks come late and in bursts.
+        p.environment = ProcessInfo.processInfo.environment.merging(["NSUnbufferedIO": "YES"]) { $1 }
         let pipe = Pipe()
         p.standardOutput = pipe
         p.standardError = FileHandle.nullDevice
@@ -97,8 +104,7 @@ public final class NettopStream: @unchecked Sendable {
         lock.lock()
         running = false
         generation += 1
-        current = nil
-        complete = []
+        run = Run()
         let a = active
         lock.unlock()
         a?.terminate()  // EOF follows; the reader closes its own handle
@@ -117,7 +123,7 @@ public final class NettopStream: @unchecked Sendable {
                 let ok = generation == gen
                 if ok {
                     active = l
-                    ratelessCalls = 0
+                    run = Run()
                 }
                 lock.unlock()
                 guard ok else {
@@ -138,9 +144,7 @@ public final class NettopStream: @unchecked Sendable {
                 lock.lock()
                 if generation == gen {
                     active = nil
-                    // Blocks of an ended run must not pair with the next run or give stale rates.
-                    current = nil
-                    complete = []
+                    run = Run()
                 }
                 lock.unlock()
             }
@@ -153,48 +157,72 @@ public final class NettopStream: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         if line == Self.header {
-            if let c = current, let sampled = c.rows.lazy.compactMap(NettopParser.sampleTime).first {
-                complete.append((c.at, sampled, NettopParser.parseBlock(c.rows)))
-                if complete.count > 2 { complete.removeFirst() }
-            }
-            current = (time, [])
+            run.previous = run.current
+            run.current = (time, [])
         } else if !line.isEmpty {
-            current?.rows.append(Substring(line))
+            run.current?.rows.append(Substring(line))
         }
     }
 
-    /// Bytes per second since the previous block. A pid not alive, or whose identity changed since the
-    /// previous call, gets no rate. No rates when the newest block is over 12 s old (nettop stalled), or when the
-    /// blocks' local times are not about 5 s apart (a DST change or a clock step). After `stallLimit` such calls in
-    /// a row, ends nettop, and the read loop starts a new one.
+    /// Bytes per second since the previous call. The first block of a run is only a baseline. Bytes that cover more
+    /// time than the call wait for the next calls, which give them at no more than twice real time. After `stallLimit`
+    /// calls in a row without a new block, ends nettop, and the read loop starts a new one.
     public func rates(alive: [Int32: ProcessIdentity]) -> [Int32: (inPerSec: Double, outPerSec: Double)] {
         lock.lock()
         defer { lock.unlock() }
-        let before = previousAlive
-        previousAlive = alive
-        func noRates() -> [Int32: (inPerSec: Double, outPerSec: Double)] {
-            ratelessCalls += 1
-            if ratelessCalls == Self.stallLimit {
-                Self.log.error("no rates in \(Self.stallLimit) calls, ending nettop")
-                ratelessCalls = 0
+        let now = clock()
+        let dt = now - (lastCall ?? now)
+        lastCall = now
+        // All rows of a block are in after 1 s.
+        let newest = run.current.flatMap { now - $0.at >= 1 ? $0 : nil } ?? run.previous
+        if let newest, newest.at > run.usedAt ?? -.infinity {
+            run.callsWithoutBlock = 0
+            use(newest, alive: alive)
+        } else {
+            run.callsWithoutBlock += 1
+            if run.callsWithoutBlock == Self.stallLimit {
+                Self.log.error("no new block in \(Self.stallLimit) calls, ending nettop")
+                run.callsWithoutBlock = 0
                 active?.terminate()
             }
-            return [:]
         }
-        guard complete.count == 2, clock() - complete[1].at <= 12 else { return noRates() }
-        let (old, new) = (complete[0], complete[1])
-        // nettop block-buffers its pipe, so several blocks can arrive in one read: receive times are no clock.
-        var dt = new.sampled - old.sampled
-        if dt < 0 { dt += 86_400 }  // midnight
-        guard (2.5...10).contains(dt) else { return noRates() }
-        ratelessCalls = 0
+        run.pending = run.pending.filter { alive[$0.key.pid] == $0.key }
+
+        guard dt > 0, run.pendingTime > 0 else { return [:] }
+        // Calls and blocks both come each 5 s, so a call can see 0 or 2 blocks: one waiting block evens that out.
+        let take = min(run.pendingTime, max(dt, min(2 * dt, run.pendingTime - dt)))
+        let share = take / run.pendingTime
+        run.pendingTime -= take
         var out: [Int32: (inPerSec: Double, outPerSec: Double)] = [:]
-        for (pid, now) in new.counters {
-            guard let was = old.counters[pid], let id = alive[pid], before[pid].map({ $0 == id }) ?? true
-            else { continue }
-            out[pid] = (Double(now.bytesIn >= was.bytesIn ? now.bytesIn - was.bytesIn : 0) / dt,
-                        Double(now.bytesOut >= was.bytesOut ? now.bytesOut - was.bytesOut : 0) / dt)
+        for (id, bytes) in run.pending {
+            out[id.pid] = (bytes.bytesIn * share / dt, bytes.bytesOut * share / dt)
+            run.pending[id] = (bytes.bytesIn * (1 - share), bytes.bytesOut * (1 - share))
         }
         return out
+    }
+
+    /// Adds the bytes since the last used block to `pending`.
+    private func use(_ block: (at: TimeInterval, rows: [Substring]), alive: [Int32: ProcessIdentity]) {
+        let rows = NettopParser.parseBlock(block.rows)
+        if let usedAt = run.usedAt {
+            run.pendingTime += block.at - usedAt
+            for (pid, now) in rows {
+                // A process that started after `alive` was read counts from its next block.
+                guard alive[pid] != nil || run.counters[pid] != nil else { continue }
+                let was = run.counters.updateValue(now, forKey: pid)
+                guard let id = alive[pid], run.alive[pid] ?? id == id, was != nil || !run.atBaseline.contains(id)
+                else { continue }
+                let from = was ?? (0, 0), sum = run.pending[id] ?? (0, 0)
+                run.pending[id] = (sum.bytesIn + Double(now.bytesIn - min(from.bytesIn, now.bytesIn)),
+                                   sum.bytesOut + Double(now.bytesOut - min(from.bytesOut, now.bytesOut)))
+            }
+            // A block can be cut short, so a live process keeps its counter when its row is missing.
+            run.counters = run.counters.filter { alive[$0.key] != nil || rows[$0.key] != nil }
+        } else {
+            run.counters = rows
+            run.atBaseline = Set(alive.values)
+        }
+        run.usedAt = block.at
+        run.alive = alive
     }
 }
