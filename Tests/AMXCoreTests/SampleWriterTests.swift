@@ -117,9 +117,10 @@ private struct Rig {
             p.netIn = 1000
             try r.tick(121, [sample()], new: [idA])
             try r.tick(126, [p])
-            for (i, now) in [131.0, 136, 180, 185].enumerated() {
+            // 192 is over 65 s after the last row: its minute can be rolled up, so those bytes are not added.
+            for (i, now) in [131.0, 136, 180, 192].enumerated() {
                 try r.writer.write(now: now, processes: [], newProcesses: [], system: SystemSample(),
-                                   lateNet: late && i < 2 ? [idA: (10_000, 500), idB: (7, 7)] : [:])
+                                   lateNet: late && i != 2 ? [idA: (10_000, 500), idB: (7, 7)] : [:])
             }
             try r.tick(250, [])
             try r.writer.flush()

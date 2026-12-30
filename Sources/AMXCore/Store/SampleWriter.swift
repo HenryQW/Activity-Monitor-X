@@ -141,13 +141,14 @@ public final class SampleWriter {
             s.ended[id] = s.lastSeen[identity]!
             if let last = s.last[identity] { s.lastRow[identity] = (id, last.ts) }
         }
+        // After 65 s the minute of the row can be rolled up: later bytes would be in the raw row but not in the tiers.
+        s.lastRow = s.lastRow.filter { abs(now - $0.value.ts) <= 65 && !live.contains($0.key) }
         // The last row of a process covers one tick (see Rollup), so this adds the exact bytes and moves no end.
         for (identity, bytes) in tick.lateNet {
             guard let row = s.lastRow[identity] else { continue }
             try ProcessSampleRecord.filter(Column("ts") == row.ts && Column("process_id") == row.id)
                 .updateAll(db, Column("net_in") += bytes.bytesIn / AMX.tick, Column("net_out") += bytes.bytesOut / AMX.tick)
         }
-        s.lastRow = s.lastRow.filter { abs(now - $0.value.ts) <= 120 && !live.contains($0.key) }
         for (raw, app, teamID) in inserts.values {
             let record = ProcessRecord(
                 pid: raw.identity.pid, startTime: raw.identity.startTime, name: raw.name, path: raw.path,
