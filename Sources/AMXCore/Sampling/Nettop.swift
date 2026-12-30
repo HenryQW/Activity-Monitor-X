@@ -44,20 +44,20 @@ public final class NettopStream: @unchecked Sendable {
     static let stallLimit = Int(180 / AMX.tick)
     private static let log = Logger(subsystem: "com.henryqw.activitymonitorx.daemon", category: "nettop")
     private let launch: () -> Launched?
-    private let clock: () -> Date
+    private let clock: () -> TimeInterval
     private let retryDelay: TimeInterval
     private let lock = NSLock()
     private var generation = 0
     private var running = false
     private var active: Launched?
     private var ratelessCalls = 0
-    private var current: (at: Date, rows: [Substring])?
+    private var current: (at: TimeInterval, rows: [Substring])?
     // Last two complete blocks: receive time (for staleness) and nettop's sample time (for rates).
-    private var complete: [(at: Date, sampled: TimeInterval, counters: Counters)] = []
+    private var complete: [(at: TimeInterval, sampled: TimeInterval, counters: Counters)] = []
     private var previousAlive: [Int32: ProcessIdentity] = [:]
 
     public init(retryDelay: TimeInterval = 2, launch: @escaping () -> Launched? = NettopStream.launchNettop,
-                clock: @escaping () -> Date = Date.init) {
+                clock: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }) {
         self.launch = launch
         self.clock = clock
         self.retryDelay = retryDelay
@@ -149,7 +149,7 @@ public final class NettopStream: @unchecked Sendable {
         }
     }
 
-    func ingest(line: String, at time: Date) {
+    func ingest(line: String, at time: TimeInterval) {
         lock.lock()
         defer { lock.unlock() }
         if line == Self.header {
@@ -181,7 +181,7 @@ public final class NettopStream: @unchecked Sendable {
             }
             return [:]
         }
-        guard complete.count == 2, clock().timeIntervalSince(complete[1].at) <= 12 else { return noRates() }
+        guard complete.count == 2, clock() - complete[1].at <= 12 else { return noRates() }
         let (old, new) = (complete[0], complete[1])
         // nettop block-buffers its pipe, so several blocks can arrive in one read: receive times are no clock.
         var dt = new.sampled - old.sampled

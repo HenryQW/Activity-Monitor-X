@@ -17,14 +17,14 @@ import Testing
 
     /// Feeds blocks 5 s apart; the last header completes the final block, received `age` s before now.
     private func stream(_ counters: [(UInt64, UInt64)], age: Double = 0) -> NettopStream {
-        let now = Date(timeIntervalSince1970: Double(counters.count - 1) * 5 + age)
+        let now = Double(counters.count - 1) * 5 + age
         let s = NettopStream(launch: { nil }, clock: { now })
         for (i, c) in counters.enumerated() {
-            let t = Date(timeIntervalSince1970: Double(i) * 5)
+            let t = Double(i) * 5
             s.ingest(line: Self.header, at: t)
             s.ingest(line: Self.row(i, c.0, c.1), at: t)
         }
-        s.ingest(line: Self.header, at: Date(timeIntervalSince1970: Double(counters.count) * 5))
+        s.ingest(line: Self.header, at: Double(counters.count) * 5)
         return s
     }
 
@@ -56,12 +56,12 @@ import Testing
     /// nettop's own sample times (5 s apart here), not receive times, and wraps at midnight.
     @Test func burstOfBlocksUsesNettopTime() {
         func rate(_ rows: [String]) -> Double? {
-            let s = NettopStream(launch: { nil }, clock: { Date(timeIntervalSince1970: 1) })
+            let s = NettopStream(launch: { nil }, clock: { 1 })
             for (i, r) in rows.enumerated() {
-                s.ingest(line: Self.header, at: Date(timeIntervalSince1970: Double(i) / 1000))
-                s.ingest(line: r, at: Date(timeIntervalSince1970: Double(i) / 1000))
+                s.ingest(line: Self.header, at: Double(i) / 1000)
+                s.ingest(line: r, at: Double(i) / 1000)
             }
-            s.ingest(line: Self.header, at: Date(timeIntervalSince1970: Double(rows.count) / 1000))
+            s.ingest(line: Self.header, at: Double(rows.count) / 1000)
             return s.rates(alive: [77: id(start: 1)])[77]?.inPerSec
         }
         #expect(rate([Self.row(0, 1000, 0), Self.row(1, 6000, 0)]) == 1000)
@@ -112,9 +112,9 @@ import Testing
     }
 
     @Test func reusedPidGetsNoRate() {
-        let s = NettopStream(launch: { nil }, clock: { Date(timeIntervalSince1970: 15) })
+        let s = NettopStream(launch: { nil }, clock: { 15 })
         func feed(_ i: Int, _ n: UInt64) {
-            let t = Date(timeIntervalSince1970: Double(i) * 5)
+            let t = Double(i) * 5
             s.ingest(line: Self.header, at: t)
             s.ingest(line: Self.row(i, n, n), at: t)
         }
@@ -160,7 +160,7 @@ import Testing
         let pipes = [Pipe(), Pipe()]
         let launches = OSAllocatedUnfairLock(initialState: 0)
         let ended = OSAllocatedUnfairLock(initialState: false)
-        let clock = OSAllocatedUnfairLock(initialState: (now: Date(timeIntervalSince1970: 0), reads: 0))
+        let clock = OSAllocatedUnfairLock(initialState: (now: 0.0, reads: 0))
         let s = NettopStream(retryDelay: 0.01, launch: {
             let n = launches.withLock { $0 += 1; return $0 }
             guard n <= pipes.count else { return nil }
@@ -231,12 +231,12 @@ extension NettopTests {
     /// Blocks with nettop's local sample times, received microseconds apart; pid 77 receives 5000 bytes in each 5 s.
     /// The rate after each block from the second on.
     private func ratesAcross(_ times: [String]) -> [Double?] {
-        let s = NettopStream(launch: { nil }, clock: { Date(timeIntervalSince1970: 1) })
+        let s = NettopStream(launch: { nil }, clock: { 1 })
         var out: [Double?] = []
         for (i, time) in times.enumerated() {
-            s.ingest(line: Self.header, at: Date(timeIntervalSince1970: Double(i) / 1000))
-            s.ingest(line: "\(time),x.77,\(1000 + 5000 * i),0,", at: Date(timeIntervalSince1970: Double(i) / 1000))
-            s.ingest(line: Self.header, at: Date(timeIntervalSince1970: (Double(i) + 0.5) / 1000))
+            s.ingest(line: Self.header, at: Double(i) / 1000)
+            s.ingest(line: "\(time),x.77,\(1000 + 5000 * i),0,", at: Double(i) / 1000)
+            s.ingest(line: Self.header, at: (Double(i) + 0.5) / 1000)
             if i > 0 { out.append(s.rates(alive: [77: id(start: 1)])[77]?.inPerSec) }
         }
         return out
