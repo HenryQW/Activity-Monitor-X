@@ -199,6 +199,31 @@ import Testing
         #expect(r?.inPerSec == 2000)
         #expect(r?.outPerSec == 200)
     }
+
+    @Test func endedNettopsLeaveNoOpenPipe() {
+        func openPipes() -> Int {
+            (0..<getdtablesize()).count { fd in
+                var st = stat()
+                return fstat(fd, &st) == 0 && st.st_mode & S_IFMT == S_IFIFO
+            }
+        }
+        func wait(_ done: () -> Bool) {
+            let deadline = Date().addingTimeInterval(60)
+            while !done() && Date() < deadline { Thread.sleep(forTimeInterval: 0.02) }
+        }
+        let before = openPipes()
+        let launches = OSAllocatedUnfairLock(initialState: 0)
+        let s = NettopStream(retryDelay: 0.01) {
+            guard launches.withLock({ $0 += 1; return $0 }) <= 3, let l = NettopStream.launchNettop() else { return nil }
+            l.terminate()
+            return l
+        }
+        s.start()
+        defer { s.stop() }
+        wait { launches.withLock { $0 } > 3 }
+        wait { openPipes() == before }
+        #expect(openPipes() == before)
+    }
 }
 
 extension NettopTests {
