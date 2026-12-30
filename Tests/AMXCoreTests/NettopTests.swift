@@ -471,6 +471,36 @@ extension NettopTests {
         #expect(f.receivedByMac == 5_000_000)
     }
 
+    /// No tick sees the new process of pid 88. Pid 99 is an old process all the time, with its first socket at 155 s.
+    @Test func unseenProcessOnThePidOfAnEndedOldOneCountsFromZero() {
+        let c = ProcessIdentity(pid: 99, startTime: 1)
+        let f = Feed()
+        f.block(0, [77: 1])
+        f.tick(2, Self.a, Self.b, c)
+        for t in stride(from: 5.0, through: 150, by: 5) {
+            f.block(t, [77: 1])
+            f.tick(t + 2, Self.a, c)
+        }
+        f.block(155, [77: 1, 88: 2_000_000, 99: 9_000_000])
+        f.tick(157, Self.a, c)
+        f.block(160, [77: 1, 88: 2_000_000, 99: 9_001_000])
+        for t in [162.0, 167, 172] { f.tick(t, Self.a, c) }
+        #expect(f.received(c) == 1000)
+        #expect(f.receivedByMac == 2_001_000)
+    }
+
+    /// Its rows can still be on the way.
+    @Test func blockUnderOneSecondOldWaits() {
+        let f = Feed()
+        f.block(0, [77: 1])
+        f.tick(2, Self.a)
+        f.block(5, [77: 5001])
+        f.tick(5.5, Self.a)
+        #expect(f.receivedByMac == 0)
+        for t in [10.5, 15.5] { f.tick(t, Self.a) }
+        #expect(f.receivedByMac == 5000)
+    }
+
     /// An unflushed pipe gives its first bytes only when nettop has filled a 16 KB buffer.
     @Test func realNettopSendsEachBlockAtOnce() throws {
         let l = try #require(NettopStream.launchNettop())

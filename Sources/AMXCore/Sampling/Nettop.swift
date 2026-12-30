@@ -188,6 +188,8 @@ public final class NettopStream: @unchecked Sendable {
         lastCall = now
         for (pid, id) in alive { run.seen[pid] = (id, now) }
         run.seen = run.seen.filter { now - $0.value.at <= 60 }
+        // The next process with the pid of one that ended is not an older process.
+        run.atBaseline = run.atBaseline.filter { run.seen[$0.key]?.id == $0.value }
         // All rows of a block are in after 1 s.
         let ready = run.blocks.last.map { now - $0.at >= 1 } ?? false ? run.blocks[...] : run.blocks.dropLast()
         run.blocks.removeFirst(ready.count)
@@ -239,7 +241,7 @@ public final class NettopStream: @unchecked Sendable {
             if let e = run.entries[pid] {
                 // A new owner starts at its first row: nettop can still show the row of the old one.
                 if let id, let owner = e.owner, id != owner { hand(pid, to: &ended) } else { from = e.counter }
-            } else if run.usedAt != nil, run.atBaseline[pid].map({ id != nil && id != $0 }) ?? true {
+            } else if run.usedAt != nil, run.atBaseline[pid] == nil {
                 from = (0, 0)  // it started after the baseline
             }
             let new = (bytesIn: Double(counter.bytesIn - min(from.bytesIn, counter.bytesIn)),
