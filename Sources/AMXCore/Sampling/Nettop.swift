@@ -53,10 +53,8 @@ public final class NettopStream: @unchecked Sendable {
     private var lastCall: TimeInterval?
 
     private struct Run {
-        var current: (at: TimeInterval, rows: [Substring])?
-        var previous: (at: TimeInterval, rows: [Substring])?
-        /// Kept until the first call, which can come after the second block.
-        var baseline: (at: TimeInterval, rows: [Substring])?
+        /// Blocks that no call used yet. A process can have a row in only one of them.
+        var blocks: [(at: TimeInterval, rows: [Substring])] = []
         var usedAt: TimeInterval?
         var atBaseline: [Int32: ProcessIdentity] = [:]
         /// The last process that a tick saw for a pid, up to 60 s ago: the first row can come after its end.
@@ -172,11 +170,9 @@ public final class NettopStream: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         if line == Self.header {
-            run.previous = run.current
-            if run.usedAt == nil, run.baseline == nil { run.baseline = run.current }
-            run.current = (time, [])
-        } else if !line.isEmpty {
-            run.current?.rows.append(Substring(line))
+            run.blocks.append((time, []))
+        } else if !line.isEmpty, !run.blocks.isEmpty {
+            run.blocks[run.blocks.count - 1].rows.append(Substring(line))
         }
     }
 
@@ -193,14 +189,11 @@ public final class NettopStream: @unchecked Sendable {
         for (pid, id) in alive { run.seen[pid] = (id, now) }
         run.seen = run.seen.filter { now - $0.value.at <= 60 }
         // All rows of a block are in after 1 s.
-        let newest = run.current.flatMap { now - $0.at >= 1 ? $0 : nil } ?? run.previous
-        if let newest, newest.at > run.usedAt ?? -.infinity {
+        let ready = run.blocks.last.map { now - $0.at >= 1 } ?? false ? run.blocks[...] : run.blocks.dropLast()
+        run.blocks.removeFirst(ready.count)
+        if !ready.isEmpty {
             run.callsWithoutBlock = 0
-            if run.usedAt == nil, let first = run.baseline, first.at < newest.at {
-                use(first, alive: alive, ended: &out.ended)
-            }
-            run.baseline = nil
-            use(newest, alive: alive, ended: &out.ended)
+            for block in ready { use(block, alive: alive, ended: &out.ended) }
         } else {
             run.callsWithoutBlock += 1
             if run.callsWithoutBlock == Self.stallLimit {

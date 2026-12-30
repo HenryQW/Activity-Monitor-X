@@ -461,6 +461,16 @@ extension NettopTests {
         #expect(f.receivedByMac == 5000)
     }
 
+    @Test func processInOnlyOneOfTwoBlocksCounts() {
+        let f = Feed()
+        f.block(0, [77: 1])
+        f.tick(2, Self.a)
+        f.block(5, [77: 1, 88: 5_000_000])
+        f.block(10, [77: 1])
+        for t in [12.0, 17, 22] { f.tick(t, Self.a) }
+        #expect(f.receivedByMac == 5_000_000)
+    }
+
     /// An unflushed pipe gives its first bytes only when nettop has filled a 16 KB buffer.
     @Test func realNettopSendsEachBlockAtOnce() throws {
         let l = try #require(NettopStream.launchNettop())
