@@ -142,6 +142,16 @@ private struct Rig {
         #expect((a["net_in_avg"] as Double) * (a["samples"] as Double) == 25_000)
     }
 
+    @Test func lateNetSkipsAProcessThatIsLiveAgain() throws {
+        let r = try Rig()
+        try r.tick(121, [sample()], new: [idA])
+        try r.tick(126, [])
+        try r.writer.write(now: 131, processes: [sample()], newProcesses: [raw(idA)], system: SystemSample(),
+                           lateNet: [idA: (10_000, 500)])
+        let rows = try r.db.read { try ProcessSampleRecord.order(Column("ts")).fetchAll($0) }
+        #expect(rows.map(\.ts) == [121, 131] && rows.map(\.netIn) == [0, 0])
+    }
+
     @Test func newWriterClosesOpenProcessesAndReopensLiveOnes() throws {
         let r = try Rig()
         let idC = ProcessIdentity(pid: 12, startTime: 102)
