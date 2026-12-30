@@ -140,6 +140,7 @@ import Testing
 private final class Feed {
     private var now = 0.0
     private(set) var total: [ProcessIdentity: Double] = [:]
+    private(set) var mac = 0.0
     private(set) var peak = 0.0
     private lazy var stream = NettopStream(launch: { nil }, clock: { [unowned self] in now })
 
@@ -154,15 +155,18 @@ private final class Feed {
         let dt = at - now
         now = at
         let rates = stream.rates(alive: Dictionary(uniqueKeysWithValues: alive.map { ($0.pid, $0) }))
+        mac += rates.total.inPerSec * dt
+        for (id, bytes) in rates.ended { total[id, default: 0] += bytes.bytesIn }
         for id in alive {
-            guard let r = rates[id.pid]?.inPerSec else { continue }
+            guard let r = rates.processes[id.pid]?.inPerSec else { continue }
             total[id, default: 0] += r * dt
             peak = max(peak, r)
         }
-        return !rates.isEmpty
+        return !rates.processes.isEmpty
     }
 
     func received(_ id: ProcessIdentity) -> Double { (total[id] ?? 0).rounded() }
+    var receivedByMac: Double { mac.rounded() }
 }
 
 private final class PipedRuns {
@@ -203,7 +207,7 @@ private final class PipedRuns {
 
     func rate(_ at: Double) -> (inPerSec: Double, outPerSec: Double)? {
         state.withLock { $0.now = at }
-        return stream.rates(alive: [77: ProcessIdentity(pid: 77, startTime: 1)])[77]
+        return stream.rates(alive: [77: ProcessIdentity(pid: 77, startTime: 1)]).processes[77]
     }
 
     func close(_ run: Int) { try? pipes[run].fileHandleForWriting.close() }
@@ -248,16 +252,20 @@ extension NettopTests {
         #expect(empty <= 1)
     }
 
+    /// The last bytes arrive at 242 s. At real time they would be out at 360 s.
     @Test func blocksTwoMinutesApartLoseNothing() {
         let f = Feed()
+        var outAt: Double?
         for t in stride(from: 2.0, to: 480, by: 5) {
             if t.truncatingRemainder(dividingBy: 120) == 2, t < 400 {
                 f.block(t - 2, [77: UInt64(1000 + min(t - 2, 240) * 10_000)])
             }
             f.tick(t, Self.a)
+            if outAt == nil, f.received(Self.a) == 2_400_000 { outAt = t }
         }
         #expect(f.received(Self.a) == 2_400_000)
         #expect(f.peak <= 20_001)
+        #expect(outAt.map { $0 < 340 } == true)
     }
 
     @Test func newProcessCountsFromZero() {
@@ -328,6 +336,106 @@ extension NettopTests {
         let rates = (1...NettopStream.stallLimit).compactMap { p.rate(Double($0) * 5 - 3588) }
         #expect(rates.isEmpty)
         #expect(p.ended)
+    }
+
+    @Test func oneBlockStartsTheStallLimitAgain() {
+        let p = PipedRuns(1)
+        p.block(0, 1000)
+        _ = p.rate(2)
+        for i in 1..<NettopStream.stallLimit { _ = p.rate(2 + Double(i) * 5) }
+        p.block(180, 2000)
+        for i in 0..<NettopStream.stallLimit { _ = p.rate(182 + Double(i) * 5) }
+        #expect(!p.ended)
+        _ = p.rate(362)
+        #expect(p.ended)
+    }
+
+    /// b was in one tick and c in none; nettop shows both after their end.
+    @Test func endedProcessesCountOnceForTheMacAndOnceForTheirRecord() {
+        let f = Feed()
+        f.block(0, [77: 1])
+        f.tick(2, Self.a)
+        f.block(5, [77: 1])
+        f.tick(7, Self.a, Self.b)
+        f.block(10, [77: 1, 88: 5_000_000, 99: 3_000_000])
+        f.tick(12, Self.a)
+        f.block(15, [77: 1, 88: 6_000_000, 99: 3_000_000])
+        for t in [17.0, 22, 27] { f.tick(t, Self.a) }
+        #expect(f.received(Self.b) == 6_000_000)
+        #expect(f.receivedByMac == 9_000_000)
+    }
+
+    /// With jitter one block waits; a process that ends then still gets its part of it.
+    @Test func waitingBytesGoToTheEndedProcess() {
+        let f = Feed()
+        f.block(0, [77: 1000])
+        f.tick(2, Self.a)
+        f.tick(7, Self.a)
+        f.tick(12, Self.a)
+        f.block(15, [77: 31_000])
+        f.tick(17, Self.a)
+        #expect(f.received(Self.a) == 20_000)
+        f.tick(22)
+        f.tick(27)
+        #expect(f.received(Self.a) == 30_000)
+        #expect(f.receivedByMac == 30_000)
+    }
+
+    /// The Mac total must not add the old bytes of c, which ran before the baseline and ended before its first row.
+    @Test func oldProcessThatEndsAddsNoOldBytes() {
+        let c = ProcessIdentity(pid: 99, startTime: 1)
+        let f = Feed()
+        f.block(0, [77: 1])
+        f.tick(2, Self.a, c)
+        f.block(5, [77: 1, 99: 5_000_000])
+        f.tick(7, Self.a)
+        f.block(10, [77: 1, 99: 5_001_000])
+        for t in [12.0, 17, 22] { f.tick(t, Self.a) }
+        #expect(f.receivedByMac == 1000)
+    }
+
+    /// The row of an ended process can miss one block and return: its whole counter must not count again.
+    @Test func endedRowThatReturnsCountsOnce() {
+        let f = Feed()
+        for (t, rows) in [(0, [77: 1]), (5, [77: 1, 88: 5_000_000]), (10, [77: 1]), (15, [77: 1, 88: 5_000_000]), (20, [77: 1])]
+            as [(Double, [Int32: UInt64])] {
+            f.block(t, rows)
+            f.tick(t + 2, Self.a)
+        }
+        #expect(f.receivedByMac == 5_000_000)
+    }
+
+    /// The pid of an ended process goes to a new one: each keeps its own bytes.
+    @Test func reusedPidKeepsTheBytesOfBothApart() {
+        let new = ProcessIdentity(pid: 88, startTime: 9)
+        let f = Feed()
+        f.block(0, [77: 1])
+        f.tick(2, Self.a)
+        f.tick(7, Self.a, Self.b)
+        f.block(10, [77: 1, 88: 5_000_000])
+        f.tick(12, Self.a, Self.b)  // half of the bytes still wait when the pid gets its new process
+        f.block(15, [77: 1, 88: 100])
+        f.tick(17, Self.a, new)
+        f.block(20, [77: 1, 88: 2100])
+        for t in [22.0, 27, 32] { f.tick(t, Self.a, new) }
+        #expect(f.received(Self.b) == 5_000_000)
+        #expect(f.received(new) == 2000)
+        #expect(f.receivedByMac == 5_002_000)
+    }
+
+    /// A pid that no tick saw gets a process one minute later, which must not get the bytes of the first.
+    @Test func lateOwnerOfAPidGetsNoOlderBytes() {
+        let f = Feed()
+        f.block(0, [77: 1])
+        f.tick(2, Self.a)
+        f.block(5, [77: 1, 88: 5_000_000])
+        f.tick(7, Self.a)
+        f.block(10, [77: 1, 88: 5_000_000])
+        f.tick(12, Self.a)
+        f.block(15, [77: 1, 88: 100])
+        for t in [17.0, 22] { f.tick(t, Self.a, Self.b) }
+        #expect(f.received(Self.b) == 0)
+        #expect(f.receivedByMac == 5_000_000)
     }
 
     /// An unflushed pipe gives its first bytes only when nettop has filled a 16 KB buffer.

@@ -18,6 +18,14 @@ public enum NettopParser {
     }
 }
 
+/// What one tick records. `total` is all of the Mac, so it also holds the bytes of processes that no tick saw.
+public struct NetRates: Sendable {
+    public var processes: [Int32: (inPerSec: Double, outPerSec: Double)] = [:]
+    public var total = (inPerSec: 0.0, outPerSec: 0.0)
+    /// Bytes of processes that a tick saw and that ended since: they have no rate, because they have no tick.
+    public var ended: [ProcessIdentity: (bytesIn: Double, bytesOut: Double)] = [:]
+}
+
 /// One long-running `nettop`; blocks of cumulative per-pid counters arrive every 5 s.
 public final class NettopStream: @unchecked Sendable {
     private typealias Counters = [Int32: (bytesIn: UInt64, bytesOut: UInt64)]
@@ -48,13 +56,22 @@ public final class NettopStream: @unchecked Sendable {
         var current: (at: TimeInterval, rows: [Substring])?
         var previous: (at: TimeInterval, rows: [Substring])?
         var usedAt: TimeInterval?
-        var aliveAtLastUse: [Int32: ProcessIdentity] = [:]
-        var counters: Counters = [:]
-        var atBaseline: Set<ProcessIdentity> = []
-        /// Bytes not yet given as a rate, and the time that they cover.
-        var pending: [ProcessIdentity: (bytesIn: Double, bytesOut: Double)] = [:]
+        var atBaseline: [Int32: ProcessIdentity] = [:]
+        /// The last process that a tick saw for a pid, up to 60 s ago: the first row can come after its end.
+        var seen: [Int32: (id: ProcessIdentity, at: TimeInterval)] = [:]
+        var entries: [Int32: Entry] = [:]
+        /// Bytes of all processes not yet given as a rate, and the time that all waiting bytes cover.
+        var pending = (bytesIn: 0.0, bytesOut: 0.0)
         var pendingTime: TimeInterval = 0
         var callsWithoutBlock = 0
+    }
+
+    /// The row of a pid. `owner` is the process that a tick saw for it; `pending` waits for the record of that process.
+    private struct Entry {
+        var counter: (bytesIn: UInt64, bytesOut: UInt64)
+        var rowAt: TimeInterval
+        var owner: ProcessIdentity?
+        var pending = (bytesIn: 0.0, bytesOut: 0.0)
     }
 
     public init(retryDelay: TimeInterval = 2, launch: @escaping () -> Launched? = NettopStream.launchNettop,
@@ -163,17 +180,20 @@ public final class NettopStream: @unchecked Sendable {
     /// Bytes per second since the previous call. The first block of a run is only a baseline. Bytes that cover more
     /// time than the call wait for the next calls, which give them at no more than twice real time. After `stallLimit`
     /// calls in a row without a new block, ends nettop, and the read loop starts a new one.
-    public func rates(alive: [Int32: ProcessIdentity]) -> [Int32: (inPerSec: Double, outPerSec: Double)] {
+    public func rates(alive: [Int32: ProcessIdentity]) -> NetRates {
         lock.lock()
         defer { lock.unlock() }
+        var out = NetRates()
         let now = clock()
         let dt = now - (lastCall ?? now)
         lastCall = now
+        for (pid, id) in alive { run.seen[pid] = (id, now) }
+        run.seen = run.seen.filter { now - $0.value.at <= 60 }
         // All rows of a block are in after 1 s.
         let newest = run.current.flatMap { now - $0.at >= 1 ? $0 : nil } ?? run.previous
         if let newest, newest.at > run.usedAt ?? -.infinity {
             run.callsWithoutBlock = 0
-            use(newest, alive: alive)
+            use(newest, alive: alive, ended: &out.ended)
         } else {
             run.callsWithoutBlock += 1
             if run.callsWithoutBlock == Self.stallLimit {
@@ -182,42 +202,58 @@ public final class NettopStream: @unchecked Sendable {
                 active?.terminate()
             }
         }
-        run.pending = run.pending.filter { alive[$0.key.pid] == $0.key }
+        for (pid, e) in run.entries where e.owner != nil && alive[pid] != e.owner { hand(pid, to: &out.ended) }
 
-        guard dt > 0, run.pendingTime > 0 else { return [:] }
+        guard dt > 0, run.pendingTime > 0 else { return out }
         // Calls and blocks both come each 5 s, so a call can see 0 or 2 blocks: one waiting block evens that out.
         let take = min(run.pendingTime, max(dt, min(2 * dt, run.pendingTime - dt)))
         let share = take / run.pendingTime
         run.pendingTime -= take
-        var out: [Int32: (inPerSec: Double, outPerSec: Double)] = [:]
-        for (id, bytes) in run.pending {
-            out[id.pid] = (bytes.bytesIn * share / dt, bytes.bytesOut * share / dt)
-            run.pending[id] = (bytes.bytesIn * (1 - share), bytes.bytesOut * (1 - share))
+        func drain(_ waiting: inout (bytesIn: Double, bytesOut: Double)) -> (inPerSec: Double, outPerSec: Double) {
+            defer { waiting = (waiting.bytesIn * (1 - share), waiting.bytesOut * (1 - share)) }
+            return (waiting.bytesIn * share / dt, waiting.bytesOut * share / dt)
+        }
+        out.total = drain(&run.pending)
+        for (pid, e) in run.entries where e.owner != nil && alive[pid] == e.owner {
+            out.processes[pid] = drain(&run.entries[pid]!.pending)
         }
         return out
     }
 
-    private func use(_ block: (at: TimeInterval, rows: [Substring]), alive: [Int32: ProcessIdentity]) {
+    /// Moves the waiting bytes of a pid to the process that they belong to, which ended.
+    private func hand(_ pid: Int32, to ended: inout [ProcessIdentity: (bytesIn: Double, bytesOut: Double)]) {
+        guard let e = run.entries[pid], let owner = e.owner, e.pending != (0, 0) else { return }
+        let sum = ended[owner] ?? (0, 0)
+        ended[owner] = (sum.bytesIn + e.pending.bytesIn, sum.bytesOut + e.pending.bytesOut)
+        run.entries[pid]!.pending = (0, 0)
+    }
+
+    /// Adds the bytes since the last used block to what waits.
+    private func use(_ block: (at: TimeInterval, rows: [Substring]), alive: [Int32: ProcessIdentity],
+                     ended: inout [ProcessIdentity: (bytesIn: Double, bytesOut: Double)]) {
         let rows = NettopParser.parseBlock(block.rows)
-        if let usedAt = run.usedAt {
-            run.pendingTime += block.at - usedAt
-            for (pid, now) in rows {
-                // A process that started after `alive` was read has no baseline yet: its next row counts from 0.
-                guard alive[pid] != nil || run.counters[pid] != nil else { continue }
-                let was = run.counters.updateValue(now, forKey: pid)
-                guard let id = alive[pid], run.aliveAtLastUse[pid] ?? id == id, was != nil || !run.atBaseline.contains(id)
-                else { continue }
-                let from = was ?? (0, 0), sum = run.pending[id] ?? (0, 0)
-                run.pending[id] = (sum.bytesIn + Double(now.bytesIn - min(from.bytesIn, now.bytesIn)),
-                                   sum.bytesOut + Double(now.bytesOut - min(from.bytesOut, now.bytesOut)))
+        if let usedAt = run.usedAt { run.pendingTime += block.at - usedAt } else { run.atBaseline = alive }
+        for (pid, counter) in rows {
+            let id = run.seen[pid]?.id
+            var from = counter
+            if let e = run.entries[pid] {
+                // A new owner starts at its first row: nettop can still show the row of the old one.
+                if let id, let owner = e.owner, id != owner { hand(pid, to: &ended) } else { from = e.counter }
+            } else if run.usedAt != nil, run.atBaseline[pid].map({ id != nil && id != $0 }) ?? true {
+                from = (0, 0)  // it started after the baseline
             }
-            // A live process whose row is missing keeps its counter, or its next row would count from 0.
-            run.counters = run.counters.filter { alive[$0.key] != nil || rows[$0.key] != nil }
-        } else {
-            run.counters = rows
-            run.atBaseline = Set(alive.values)
+            let new = (bytesIn: Double(counter.bytesIn - min(from.bytesIn, counter.bytesIn)),
+                       bytesOut: Double(counter.bytesOut - min(from.bytesOut, counter.bytesOut)))
+            run.pending = (run.pending.bytesIn + new.bytesIn, run.pending.bytesOut + new.bytesOut)
+            var e = run.entries[pid] ?? Entry(counter: counter, rowAt: block.at)
+            // Without an owner only the bytes of this block wait: a later process with this pid must not get older ones.
+            let kept = e.owner == nil && id == nil ? (bytesIn: 0, bytesOut: 0) : e.pending
+            e.pending = (kept.bytesIn + new.bytesIn, kept.bytesOut + new.bytesOut)
+            (e.counter, e.rowAt, e.owner) = (counter, block.at, id ?? e.owner)
+            run.entries[pid] = e
         }
+        // A row that returns without its entry would count from 0 again, so an entry stays 60 s after the last row.
+        run.entries = run.entries.filter { alive[$0.key] != nil || block.at - $0.value.rowAt <= 60 }
         run.usedAt = block.at
-        run.aliveAtLastUse = alive
     }
 }

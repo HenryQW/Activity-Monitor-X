@@ -133,14 +133,13 @@ final class Daemon: @unchecked Sendable {
         let rates = nettop.rates(alive: Dictionary(samples.map { ($0.identity.pid, $0.identity) }, uniquingKeysWith: { $1 }))
         var net: [ProcessIdentity: (inPerSec: Double, outPerSec: Double)] = [:]
         for i in samples.indices {
-            guard let r = rates[samples[i].identity.pid] else { continue }
+            guard let r = rates.processes[samples[i].identity.pid] else { continue }
             samples[i].netIn = r.inPerSec
             samples[i].netOut = r.outPerSec
             net[samples[i].identity] = r
         }
         latestNet = net
-        sys.netIn = rates.values.reduce(0) { $0 + $1.inPerSec }
-        sys.netOut = rates.values.reduce(0) { $0 + $1.outPerSec }
+        (sys.netIn, sys.netOut) = rates.total
 
         var budget = Self.teamIDBudget
         let attributed = new.map { raw -> (RawProcess, AppInfo, teamID: String?) in
@@ -163,7 +162,8 @@ final class Daemon: @unchecked Sendable {
         let events = engine.evaluate(now: now, processes: samples, new: attributed.map { ($0.0, $0.1) },
                                      system: sys, rules: settings.rules)
         do {
-            try writer.write(now: now, processes: samples, newProcesses: attributed, system: sys, events: events)
+            try writer.write(now: now, processes: samples, newProcesses: attributed, system: sys, events: events,
+                             lateNet: rates.ended)
         } catch {
             log.error("write failed: \(String(describing: error), privacy: .public)")
         }
