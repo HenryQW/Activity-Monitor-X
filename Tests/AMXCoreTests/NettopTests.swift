@@ -141,14 +141,66 @@ import Testing
             Thread.sleep(forTimeInterval: 0.05)
         }
         pipe.fileHandleForWriting.write(Data("\(Self.header)\n".utf8))
-        let deadline = Date().addingTimeInterval(60)
-        var r = s.rates(alive: [77: id(start: 1)])
-        while r.isEmpty && Date() < deadline {
-            Thread.sleep(forTimeInterval: 0.02)
-            r = s.rates(alive: [77: id(start: 1)])
-        }
+        let r = firstRate(s)
         #expect(attempts.withLock { $0 } == 2)
-        #expect(r[77] != nil)
+        #expect(r != nil)
+    }
+
+    /// Waits about 60 s for a rate. The pauses double, so the wait makes far fewer calls than `stallLimit`.
+    private func firstRate(_ s: NettopStream) -> (inPerSec: Double, outPerSec: Double)? {
+        var pause = 0.02
+        var r = s.rates(alive: [77: id(start: 1)])[77]
+        while r == nil && pause < 60 {
+            Thread.sleep(forTimeInterval: pause)
+            pause *= 2
+            r = s.rates(alive: [77: id(start: 1)])[77]
+        }
+        return r
+    }
+
+    @Test func stalledRunEndsAndTheNextStartsFromABaseline() throws {
+        let pipes = [Pipe(), Pipe()]
+        let launches = OSAllocatedUnfairLock(initialState: 0)
+        let ended = OSAllocatedUnfairLock(initialState: false)
+        let clock = OSAllocatedUnfairLock(initialState: (now: Date(timeIntervalSince1970: 0), reads: 0))
+        let s = NettopStream(retryDelay: 0.01, launch: {
+            let n = launches.withLock { $0 += 1; return $0 }
+            guard n <= pipes.count else { return nil }
+            return NettopStream.Launched(handle: pipes[n - 1].fileHandleForReading, terminate: {
+                ended.withLock { $0 = true }
+                try? pipes[n - 1].fileHandleForWriting.close()
+            })
+        }, clock: { clock.withLock { $0.reads += 1; return $0.now } })
+        func write(_ run: Int, _ lines: String...) {
+            pipes[run].fileHandleForWriting.write(Data(lines.map { $0 + "\n" }.joined().utf8))
+        }
+        func wait(_ done: () -> Bool) {
+            let deadline = Date().addingTimeInterval(60)
+            while !done() && Date() < deadline { Thread.sleep(forTimeInterval: 0.02) }
+        }
+        s.start()
+        defer { s.stop() }
+
+        write(0, Self.header, Self.row(0, 1000, 100), Self.header, Self.row(1, 6000, 600), Self.header)
+        try #require(firstRate(s)?.inPerSec == 1000)
+        clock.withLock { $0.now += 13 }
+        for _ in 1..<NettopStream.stallLimit { #expect(s.rates(alive: [77: id(start: 1)]).isEmpty) }
+        #expect(!ended.withLock { $0 })
+        #expect(s.rates(alive: [77: id(start: 1)]).isEmpty)
+        try #require(ended.withLock { $0 })
+        wait { launches.withLock { $0 } == 2 }
+        try #require(launches.withLock { $0 } == 2)
+
+        // The reader reads the clock before it takes each line: 4 reads mean that it took the first 3 lines.
+        let reads = clock.withLock { $0.reads }
+        write(1, Self.header, Self.row(2, 1_000_000, 500_000), Self.header, Self.row(3, 1_010_000, 501_000))
+        wait { clock.withLock { $0.reads } >= reads + 4 }
+        try #require(clock.withLock { $0.reads } >= reads + 4)
+        #expect(s.rates(alive: [77: id(start: 1)]).isEmpty)
+        write(1, Self.header)
+        let r = firstRate(s)
+        #expect(r?.inPerSec == 2000)
+        #expect(r?.outPerSec == 200)
     }
 }
 

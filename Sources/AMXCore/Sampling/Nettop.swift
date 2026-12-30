@@ -41,6 +41,10 @@ public final class NettopStream: @unchecked Sendable {
         }
     }
 
+    /// Calls of `rates` in a row without rates (3 min at 5 s) that end a stalled nettop. Minutes, not seconds: nettop
+    /// fills a pipe buffer of about 16 KB before it writes, so blocks come in bursts (20 s apart with 75 processes),
+    /// further apart with fewer sockets.
+    static let stallLimit = 36
     private static let log = Logger(subsystem: "com.henryqw.activitymonitorx.daemon", category: "nettop")
     private let launch: () -> Launched?
     private let clock: () -> Date
