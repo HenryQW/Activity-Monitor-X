@@ -41,10 +41,9 @@ public final class NettopStream: @unchecked Sendable {
         }
     }
 
-    /// Calls of `rates` in a row without rates (3 min at 5 s) that end a stalled nettop. Minutes, not seconds: nettop
-    /// fills a pipe buffer of about 16 KB before it writes, so blocks come in bursts (20 s apart with 75 processes),
-    /// further apart with fewer sockets.
-    static let stallLimit = 36
+    /// Minutes, not seconds: nettop fills a pipe buffer of about 16 KB before it writes, so blocks come in bursts
+    /// (20 s apart with 75 processes), further apart with fewer sockets.
+    static let stallLimit = Int(180 / AMX.tick)
     private static let log = Logger(subsystem: "com.henryqw.activitymonitorx.daemon", category: "nettop")
     private let launch: () -> Launched?
     private let clock: () -> Date
@@ -53,7 +52,7 @@ public final class NettopStream: @unchecked Sendable {
     private var generation = 0
     private var running = false
     private var active: Launched?
-    private var ratelessCalls = 0  // in a row, in the active run
+    private var ratelessCalls = 0
     private var current: (at: Date, rows: [Substring])?
     // Last two complete blocks: receive time (for staleness) and nettop's sample time (for rates).
     private var complete: [(at: Date, sampled: TimeInterval, counters: Counters)] = []
@@ -172,6 +171,15 @@ public final class NettopStream: @unchecked Sendable {
         defer { lock.unlock() }
         let before = previousAlive
         previousAlive = alive
+        func noRates() -> [Int32: (inPerSec: Double, outPerSec: Double)] {
+            ratelessCalls += 1
+            if ratelessCalls == Self.stallLimit {
+                Self.log.error("no rates in \(Self.stallLimit) calls, ending nettop")
+                ratelessCalls = 0
+                active?.terminate()
+            }
+            return [:]
+        }
         guard complete.count == 2, clock().timeIntervalSince(complete[1].at) <= 12 else { return noRates() }
         let (old, new) = (complete[0], complete[1])
         // nettop block-buffers its pipe, so several blocks can arrive in one read: receive times are no clock.
@@ -187,16 +195,5 @@ public final class NettopStream: @unchecked Sendable {
                         Double(now.bytesOut >= was.bytesOut ? now.bytesOut - was.bytesOut : 0) / dt)
         }
         return out
-    }
-
-    /// Counts a call without rates; the caller holds the lock.
-    private func noRates() -> [Int32: (inPerSec: Double, outPerSec: Double)] {
-        ratelessCalls += 1
-        if ratelessCalls == Self.stallLimit {
-            Self.log.error("no rates in \(Self.stallLimit) calls, ending nettop")
-            ratelessCalls = 0
-            active?.terminate()
-        }
-        return [:]
     }
 }

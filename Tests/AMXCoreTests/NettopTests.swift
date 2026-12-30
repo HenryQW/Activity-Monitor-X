@@ -146,16 +146,14 @@ import Testing
         #expect(r != nil)
     }
 
-    /// Waits about 60 s for a rate. The pauses double, so the wait makes far fewer calls than `stallLimit`.
     private func firstRate(_ s: NettopStream) -> (inPerSec: Double, outPerSec: Double)? {
         var pause = 0.02
-        var r = s.rates(alive: [77: id(start: 1)])[77]
-        while r == nil && pause < 60 {
+        for _ in 1..<min(14, NettopStream.stallLimit) {
+            if let r = s.rates(alive: [77: id(start: 1)])[77] { return r }
             Thread.sleep(forTimeInterval: pause)
             pause *= 2
-            r = s.rates(alive: [77: id(start: 1)])[77]
         }
-        return r
+        return nil
     }
 
     @Test func stalledRunEndsAndTheNextStartsFromABaseline() throws {
@@ -191,11 +189,10 @@ import Testing
         wait { launches.withLock { $0 } == 2 }
         try #require(launches.withLock { $0 } == 2)
 
-        // The reader reads the clock before it takes each line: 4 reads mean that it took the first 3 lines.
-        let reads = clock.withLock { $0.reads }
+        let firstBlockTaken = clock.withLock { $0.reads } + 4
         write(1, Self.header, Self.row(2, 1_000_000, 500_000), Self.header, Self.row(3, 1_010_000, 501_000))
-        wait { clock.withLock { $0.reads } >= reads + 4 }
-        try #require(clock.withLock { $0.reads } >= reads + 4)
+        wait { clock.withLock { $0.reads } >= firstBlockTaken }
+        try #require(clock.withLock { $0.reads } >= firstBlockTaken)
         #expect(s.rates(alive: [77: id(start: 1)]).isEmpty)
         write(1, Self.header)
         let r = firstRate(s)
