@@ -33,10 +33,8 @@ public final class NettopStream: @unchecked Sendable {
     public struct Launched {
         let handle: FileHandle
         let terminate: () -> Void
-        let keepAlive: Any?  // objects that must outlive the launch, e.g. nettop's stdin pipe
-        public init(handle: FileHandle, keepAlive: Any? = nil, terminate: @escaping () -> Void) {
+        public init(handle: FileHandle, terminate: @escaping () -> Void) {
             self.handle = handle
-            self.keepAlive = keepAlive
             self.terminate = terminate
         }
     }
@@ -79,7 +77,10 @@ public final class NettopStream: @unchecked Sendable {
             log.error("cannot launch nettop: \(error.localizedDescription, privacy: .public)")
             return nil
         }
-        return Launched(handle: pipe.fileHandleForReading, keepAlive: stdin, terminate: { p.terminate() })
+        return Launched(handle: pipe.fileHandleForReading, terminate: {
+            p.terminate()
+            try? stdin.fileHandleForWriting.close()  // Foundation keeps an ended Process, and so its pipes
+        })
     }
 
     public func start() {
