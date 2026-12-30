@@ -756,6 +756,8 @@ The user was asleep from 02:37. For each decision: the goal, the options, my rec
   | Records, all other traffic | 40.7 | 14.8 | 21.5 | 24.3 (no tick saw processes with 15.3) |
   | Mac total | 440.7 | 254.8 | 313.8 | 439.0 |
 
+  A repeat with the final code gave 30.0 (no tick saw 4 of 10), 50.0, 50.1 and 50.1 MB for the four lives. The Mac total was 508.6 MB, against 510.0 MB that nettop had reported up to the last tick.
+
 - **Not recorded:** the bytes before the first block of each nettop; at a restart, those since the last block used (about 12 s in a test); the first row of an older process that had no socket before (up to 5 s of its traffic, also a full 25 MB burst); the first row of a reused pid that nettop still showed for another process.
 - **Late ticks:** a stored rate measures the time before its tick, and readers hold it until the next tick, as for CPU and disk. When a tick comes late, the bytes that a reader adds up can be too low or too high for that moment. This change does not touch that.
 - **Cost if wrong:** the environment line, `NettopStream.rates` and the late bytes in `SampleWriter`; the schema does not change. Apple does not document the variable for nettop. If a macOS ignores it, the bursts come back: the totals stay right but late, a rate can go above twice the real one because a burst can cut a block, a nettop with very few sockets restarts as in D104, and the test `realNettopSendsEachBlockAtOnce` fails.
