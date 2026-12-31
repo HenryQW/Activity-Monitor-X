@@ -36,7 +36,6 @@ private struct Rig {
     func exec(_ sql: String) throws { try db.write { try $0.execute(sql: sql) } }
     func row(_ sql: String) throws -> Row? { try db.read { try Row.fetchOne($0, sql: sql) } }
     func count(_ table: String) throws -> Int { try db.read { try Int.fetchOne($0, sql: "SELECT COUNT(*) FROM \(table)")! } }
-    /// One process row and one system row in the tier for each age, in buckets before `b`.
     func fill(_ tier: String, width: Double, ages: some Sequence<Int>) throws {
         try db.write { db in
             for age in ages {
@@ -389,7 +388,6 @@ private struct Rig {
         try r.fill("minute", width: 60, ages: [1, 2000])
         try r.fill("hour", width: 3600, ages: [1, 200])
         let oldest = b - 201 * 3600
-        // A process's rows can end up to 65 s after its `last_seen`.
         let withRow = try r.addProcess(lastSeen: oldest - 60)
         try r.exec("INSERT INTO process_hour(process_id, bucket, samples) VALUES (\(withRow), \(oldest), 1)")
         let running = try r.addProcess(lastSeen: .infinity)
@@ -411,28 +409,28 @@ private struct Rig {
 
     @Test func sizeCapKeepsRecentMinutesAndHours() throws {
         let r = try Rig()
-        // The oldest kept ages: 24 h and 7 days, plus the reader's holds of 61 min and 25 h.
-        try r.fill("minute", width: 60, ages: [1, 1501])
-        try r.fill("hour", width: 3600, ages: [1, 193])
+        let oldestMinute = (86_400 + 3660) / 60, oldestHour = (7 * 86_400 + 90_000) / 3600
+        try r.fill("minute", width: 60, ages: [1, oldestMinute])
+        try r.fill("hour", width: 3600, ages: [1, oldestHour])
         let recent = try r.usedBytes()
-        try r.fill("hour", width: 3600, ages: 194..<1194)
+        try r.fill("hour", width: 3600, ages: (oldestHour + 1)...(oldestHour + 1000))
         let withOldHours = try r.usedBytes()
-        try r.fill("minute", width: 60, ages: 1502..<2502)
+        try r.fill("minute", width: 60, ages: (oldestMinute + 1)...(oldestMinute + 1000))
         var policy = RetentionPolicy()
         policy.maxBytes = withOldHours + 4 * 4096
         #expect(try r.usedBytes() > policy.maxBytes)
         try r.run(b, policy)
         for table in ["process_minute", "system_minute"] {
-            #expect(try r.buckets(table) == [b - 1501 * 60, b - 60], "\(table)")
+            #expect(try r.buckets(table) == [b - Double(oldestMinute) * 60, b - 60], "\(table)")
         }
         for table in ["process_hour", "system_hour"] { #expect(try r.count(table) == 1002, "\(table)") }
         policy.maxBytes = recent + 4 * 4096
         try r.run(b, policy)
         for table in ["process_minute", "system_minute"] {
-            #expect(try r.buckets(table) == [b - 1501 * 60, b - 60], "\(table)")
+            #expect(try r.buckets(table) == [b - Double(oldestMinute) * 60, b - 60], "\(table)")
         }
         for table in ["process_hour", "system_hour"] {
-            #expect(try r.buckets(table) == [b - 193 * 3600, b - 3600], "\(table)")
+            #expect(try r.buckets(table) == [b - Double(oldestHour) * 3600, b - 3600], "\(table)")
         }
     }
 }
