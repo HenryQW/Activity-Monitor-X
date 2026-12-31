@@ -774,3 +774,12 @@ The user was asleep from 02:37. For each decision: the goal, the options, my rec
 - **Lost:** an event of a deleted process stays, but loses its process and app. Before, that occurred only after 90 days.
 - **Measured** (synthetic database of 439 MB, 1.2 million processes, one run, at a load of about 30): each batch of 10,000 processes takes 0.27 to 0.45 s and frees 2.9 MB. At the cap, a run deletes only what it needs, so 400,000 rows go over many runs. 270,000 rows in one run, as after a lower cap, took 9.7 s; the helper records no tick in that time.
 - **Cost if wrong:** the order in `Rollup.enforceSizeCap`; the schema does not change. Deleted rows cannot come back.
+
+## D107: The helper writes a late team ID by process identity (user goal)
+
+- **Goal (user):** the helper must not stop recording. On 2026-12-31, from 15:20:26 to 15:55:33, it wrote no sample for 2107 s. `processes` had 6.0 million rows.
+- **Cause:** a tick looks up at most 30 team IDs. The other new processes are stored without one, and later ticks fill it in with an update by path. `path` has no index, so each path read the whole table, and all paths of a commit ran in one transaction on the queue that samples. At each start, the helper also read the whole table to queue every path without a team ID, before the first sample.
+- **Options:** A, an index on `path`; B, one scan for all paths of a commit; C, an update by identity (pid and start time), which has a unique index.
+- **Call:** C. The tick knows the identity when it queues the path, so the schema does not change. A costs about 300 MB, and one more page write for each new process. B still reads 6.0 million rows in one commit, and the time grows with the history.
+- **No scan at the start:** a process that still runs after a restart of the helper is new to the sampler, so its lookup comes again and its stored row gets the team ID. A process that ended before its lookup in an earlier run stays without one. In the real database, 1 of 3,724 such paths had a team ID.
+- **Cost if wrong:** `TeamIDBackfill`, two updates in `SampleWriter` and their caller in `Daemon`; the schema does not change. A group rule on the team ID does not match a process that stays without one.
