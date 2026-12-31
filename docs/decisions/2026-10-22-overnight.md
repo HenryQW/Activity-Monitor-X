@@ -764,6 +764,17 @@ The user was asleep from 02:37. For each decision: the goal, the options, my rec
 - **Late ticks:** a stored rate measures the time before its tick, and readers hold it until the next tick, as for CPU and disk. When a tick comes late, the bytes that a reader adds up can be too low or too high for that moment. This change does not touch that.
 - **Cost if wrong:** the environment line, `NettopStream.rates` and the late bytes in `SampleWriter`; the schema does not change. Apple does not document the variable for nettop. If a macOS ignores it, the bursts come back: the totals stay right but late, a rate can go above twice the real one because a burst can cut a block, a nettop with very few sockets restarts as in D104, and the test `realNettopSendsEachBlockAtOnce` fails.
 
+## D106: The size cap keeps 24 h of minutes and 7 days of hours (measured fault)
+
+- **Fault:** on 2026-12-31 the database of a Mac was at its 2 GB cap with no minute rows, and the cap was deleting hour rows. The cap deleted all rows of a tier before the next tier, and never a row of `processes`. That table had 5.95 million rows, about 1.4 GB (estimate from sampled pages): 1.92 million were added since 2026-12-27, and 98 % of the newest 280,000 processes lived less than 1 min.
+- **Options:** A, a larger cap; B, delete ended processes without history, then keep the recent minutes and hours to the end; C, store less for each short process.
+- **Call:** B. A is a setting that exists, and only moves the day when it happens again. C needs a schema change; do it if B keeps too little.
+- **Safe to delete:** the rows of a process end at most 65 s after its `last_seen`, so a process last seen over 120 s before the oldest row left has no row. A running process has no end, so it never matches.
+- **Margins:** a quiet process has a minute row only each hour and an hour row only each day. The cap keeps 61 min and 25 h more than the 24 h and the 7 days, the same holds as the reader, so 24H and 7D are complete at their start.
+- **Lost:** an event of a deleted process stays, but loses its process and app. Before, that occurred only after 90 days.
+- **Measured** (synthetic database of 439 MB, 1.2 million processes, one run, at a load of about 30): each batch of 10,000 processes takes 0.27 to 0.45 s and frees 2.9 MB. At the cap, a run deletes only what it needs, so 400,000 rows go over many runs. 270,000 rows in one run, as after a lower cap, took 9.7 s; the helper records no tick in that time.
+- **Cost if wrong:** the order in `Rollup.enforceSizeCap`; the schema does not change. Deleted rows cannot come back.
+
 ## D107: The helper writes a late team ID by process identity (user goal)
 
 - **Goal (user):** the helper must not stop recording. On 2026-12-31, from 15:20:26 to 15:55:33, it wrote no sample for 2107 s. `processes` had 6.0 million rows.
