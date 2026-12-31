@@ -67,11 +67,6 @@ final class Daemon: @unchecked Sendable {
             // The file stays as it is until the next accepted setSettings replaces it.
             log.error("settings not applied, using defaults: \(error.localizedDescription, privacy: .public)")
         }
-        do {
-            backfill.enqueue(try writer.pathsWithoutTeamID())
-        } catch {
-            log.error("backfill scan failed: \(String(describing: error), privacy: .public)")
-        }
     }
 
     func run() -> Never {
@@ -153,7 +148,7 @@ final class Daemon: @unchecked Sendable {
                     budget -= 1
                     team = resolveTeamID(path)
                 } else {
-                    backfill.enqueue([path])
+                    backfill.enqueue(path, raw.identity)
                 }
             }
             return (raw, app, team)
@@ -169,9 +164,10 @@ final class Daemon: @unchecked Sendable {
         }
 
         // Unused budget. A cached path still takes a slot but needs no lookup, so no path is looked up twice.
-        var found: [String: String] = [:]
-        for path in backfill.take(budget) {
-            if let team = teamIDs[path] ?? resolveTeamID(path) { found[path] = team }
+        var found: [ProcessIdentity: String] = [:]
+        for (path, identities) in backfill.take(budget) {
+            guard let team = teamIDs[path] ?? resolveTeamID(path) else { continue }
+            for identity in identities { found[identity] = team }
         }
         if !found.isEmpty { writer.backfillTeamIDs(found) }
 

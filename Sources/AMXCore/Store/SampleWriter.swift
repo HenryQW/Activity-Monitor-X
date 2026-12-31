@@ -44,8 +44,8 @@ public final class SampleWriter {
     private let ticksPerCommit: Int
     private var state = State()
     private var queued: [Tick] = []
-    /// Team IDs found for paths already stored without one; written by the next commit.
-    private var backfill: [String: String] = [:]
+    /// Team IDs found for processes already stored without one; written by the next commit.
+    private var backfill: [ProcessIdentity: String] = [:]
     /// New processes of a failed write; the sampler reports a process as new only once.
     private var pending: [ProcessIdentity: (RawProcess, AppInfo, teamID: String?)] = [:]
     /// Events of a failed write; the engine sends each only once.
@@ -82,15 +82,8 @@ public final class SampleWriter {
     }
 
     /// Queued, not written: it rides the next commit, so it adds no transaction.
-    public func backfillTeamIDs(_ found: [String: String]) {
+    public func backfillTeamIDs(_ found: [ProcessIdentity: String]) {
         backfill.merge(found) { $1 }
-    }
-
-    public func pathsWithoutTeamID() throws -> [String] {
-        try db.read { db in
-            try ProcessRecord.select(Column("path"), as: String.self)
-                .filter(Column("team_id") == nil && Column("path") != nil).distinct().fetchAll(db)
-        }
     }
 
     public func flush() throws {
@@ -108,8 +101,10 @@ public final class SampleWriter {
                     carried = [:]
                     carriedEvents = []
                 }
-                for (path, team) in found {
-                    try ProcessRecord.filter(Column("path") == path && Column("team_id") == nil)
+                // By the unique key: `path` has no index, so a filter on it reads every process (D107).
+                for (identity, team) in found {
+                    try ProcessRecord.filter(Column("pid") == identity.pid && Column("start_time") == identity.startTime
+                                             && Column("team_id") == nil)
                         .updateAll(db, Column("team_id").set(to: team))
                 }
             }
@@ -160,6 +155,11 @@ public final class SampleWriter {
             // Seen by an earlier writer, which closed it.
             try ProcessRecord.filter(key: id).filter(Column("last_seen") != Schema.open)
                 .updateAll(db, Column("last_seen").set(to: Schema.open))
+            // An earlier writer can have ended before it found the team ID.
+            if let teamID {
+                try ProcessRecord.filter(key: id).filter(Column("team_id") == nil)
+                    .updateAll(db, Column("team_id").set(to: teamID))
+            }
             s.ids[raw.identity] = id
             s.lastSeen[raw.identity] = now
             s.ended[id] = nil
