@@ -101,7 +101,6 @@ public final class SampleWriter {
                     carried = [:]
                     carriedEvents = []
                 }
-                // By the unique key: `path` has no index, so a filter on it reads every process (D107).
                 for (identity, team) in found {
                     try ProcessRecord.filter(Column("pid") == identity.pid && Column("start_time") == identity.startTime
                                              && Column("team_id") == nil)
@@ -155,7 +154,6 @@ public final class SampleWriter {
             // Seen by an earlier writer, which closed it.
             try ProcessRecord.filter(key: id).filter(Column("last_seen") != Schema.open)
                 .updateAll(db, Column("last_seen").set(to: Schema.open))
-            // An earlier writer can have ended before it found the team ID.
             if let teamID {
                 try ProcessRecord.filter(key: id).filter(Column("team_id") == nil)
                     .updateAll(db, Column("team_id").set(to: teamID))

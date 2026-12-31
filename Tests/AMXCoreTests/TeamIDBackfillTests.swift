@@ -5,7 +5,6 @@ import Testing
 
 private func id(_ pid: Int32) -> ProcessIdentity { ProcessIdentity(pid: pid, startTime: 1) }
 
-/// Row n of `rig` is the process `id(n)`, from 1.
 @Suite struct TeamIDBackfillTests {
     private func rig(_ rows: [(path: String?, team: String?)]) throws -> (DatabaseQueue, SampleWriter) {
         let path = NSTemporaryDirectory() + "amx-\(UUID().uuidString).sqlite"
@@ -32,7 +31,6 @@ private func id(_ pid: Int32) -> ProcessIdentity { ProcessIdentity(pid: pid, sta
         let first = q.take(1)
         #expect(first.map(\.path) == ["/a"])
         #expect(first.map(\.identities) == [[id(1), id(3)]])
-        // A taken path can wait again, behind the others.
         q.enqueue("/a", id(4))
         let rest = q.take(5)
         #expect(rest.map(\.path) == ["/b", "/a"])
@@ -59,14 +57,13 @@ private func id(_ pid: Int32) -> ProcessIdentity { ProcessIdentity(pid: pid, sta
 
     @Test func flushDoesNotScanProcesses() throws {
         let (db, writer) = try rig([("/a", nil)])
-        final class Log: @unchecked Sendable { var sql: [String] = [] }
-        let log = Log()
+        var traced: [String] = []
         writer.backfillTeamIDs([id(1): "TEAM1"])
-        db.writeWithoutTransaction { $0.trace { if case .statement(let s) = $0 { log.sql.append(s.expandedSQL) } } }
+        db.writeWithoutTransaction { $0.trace { if case .statement(let s) = $0 { traced.append(s.expandedSQL) } } }
         try writer.flush()
         db.writeWithoutTransaction { $0.trace(nil) }
         // GRDB takes an explained COMMIT for a real one.
-        let sql = log.sql.filter { !$0.hasPrefix("BEGIN") && !$0.hasPrefix("COMMIT") }
+        let sql = traced.filter { !$0.hasPrefix("BEGIN") && !$0.hasPrefix("COMMIT") }
         #expect(sql.contains { $0.contains("team_id") })
         let plans = try db.read { db in
             try sql.flatMap { try Row.fetchAll(db, sql: "EXPLAIN QUERY PLAN \($0)").map { $0["detail"] as String } }
