@@ -40,4 +40,21 @@ import Testing
         let teams = try db.read { try String?.fetchAll($0, sql: "SELECT team_id FROM processes ORDER BY pid") }
         #expect(teams == ["TEAM1", "OLD", nil])
     }
+
+    @Test func flushDoesNotScanProcesses() throws {
+        let (db, writer) = try rig([("/a", nil)])
+        final class Log: @unchecked Sendable { var sql: [String] = [] }
+        let log = Log()
+        writer.backfillTeamIDs(["/a": "TEAM1"])
+        db.writeWithoutTransaction { $0.trace { if case .statement(let s) = $0 { log.sql.append(s.expandedSQL) } } }
+        try writer.flush()
+        db.writeWithoutTransaction { $0.trace(nil) }
+        // GRDB takes an explained COMMIT for a real one.
+        let sql = log.sql.filter { !$0.hasPrefix("BEGIN") && !$0.hasPrefix("COMMIT") }
+        #expect(sql.contains { $0.contains("team_id") })
+        let plans = try db.read { db in
+            try sql.flatMap { try Row.fetchAll(db, sql: "EXPLAIN QUERY PLAN \($0)").map { $0["detail"] as String } }
+        }
+        #expect(plans.filter { $0.hasPrefix("SCAN processes") } == [])
+    }
 }
