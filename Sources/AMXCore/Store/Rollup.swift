@@ -19,7 +19,7 @@ public enum Rollup {
         var isRaw: Bool { table.hasSuffix("_samples") }
     }
     private static let batch = 10_000
-    /// Finest first: the size cap deletes in this order.
+    /// Finest first: raw, minute, hour. The cutoffs in `run` and `enforceSizeCap` follow this order.
     private static let tiers = [
         Tier(table: "process_samples", time: "ts", key: "ts, process_id"),
         Tier(table: "system_samples", time: "ts", key: "rowid"),
@@ -28,6 +28,7 @@ public enum Rollup {
         Tier(table: "process_hour", time: "bucket", key: "bucket, process_id"),
         Tier(table: "system_hour", time: "bucket", key: "rowid"),
     ]
+    private static let processes = Tier(table: "processes", time: "last_seen", key: "id")
     private static let events = Tier(table: "events", time: "ts", key: "rowid")
     private static let log = Logger(subsystem: AMX.daemonLabel, category: "rollup")
 
@@ -69,7 +70,7 @@ public enum Rollup {
             log.error("retention failed: \(String(describing: error), privacy: .public)")
         }
         do {
-            try enforceSizeCap(db, maxBytes: policy.maxBytes, rawBound: rawBound)
+            try enforceSizeCap(db, now: now, maxBytes: policy.maxBytes, rawBound: rawBound)
         } catch {
             log.error("size cap failed: \(String(describing: error), privacy: .public)")
         }
@@ -212,7 +213,12 @@ public enum Rollup {
         try setMeta(db, "prune_at", now)
     }
 
-    private static func enforceSizeCap(_ db: DatabaseQueue, maxBytes: Int64, rawBound: Double) throws {
+    private static func enforceSizeCap(_ db: DatabaseQueue, now: Double, maxBytes: Int64, rawBound: Double) throws {
+        // Readers hold a quiet process's row for a heartbeat and a bucket, so rows that old still show in the kept time.
+        func floor(_ level: Level, keep: Double) -> Double { now - keep - level.heartbeat - level.width }
+        let minuteFloor = floor(minute, keep: 86_400), hourFloor = floor(hour, keep: 7 * 86_400)
+        let steps = Array(zip(tiers, [rawBound, rawBound, minuteFloor, minuteFloor, hourFloor, hourFloor]))
+            + tiers.filter { !$0.isRaw }.map { ($0, .infinity) }
         for _ in 0..<50 {
             let done = try db.write { db -> Bool in
                 let used = try Int64.fetchOne(db, sql: """
@@ -220,7 +226,11 @@ public enum Rollup {
                     FROM pragma_page_count, pragma_freelist_count, pragma_page_size
                     """)!
                 guard used > maxBytes else { return true }
-                guard try tiers.contains(where: { try deleteOldest(db, $0, before: $0.isRaw ? rawBound : .infinity) > 0 })
+                let oldest = try tiers.filter { $0.table.hasPrefix("process_") }
+                    .compactMap { try Double.fetchOne(db, sql: "SELECT MIN(\($0.time)) FROM \($0.table)") }.min()
+                // Rows end within 65 s after `last_seen`: these processes have none left.
+                let ended = (processes, (oldest ?? -.infinity) - 120)
+                guard try ([ended] + steps).contains(where: { try deleteOldest(db, $0.0, before: $0.1) > 0 })
                 else {
                     log.error("size cap \(maxBytes, privacy: .public) B not met: \(used, privacy: .public) B in use, only unrolled raw rows left")
                     return true

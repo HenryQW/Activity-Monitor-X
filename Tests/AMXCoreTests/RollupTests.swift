@@ -36,6 +36,23 @@ private struct Rig {
     func exec(_ sql: String) throws { try db.write { try $0.execute(sql: sql) } }
     func row(_ sql: String) throws -> Row? { try db.read { try Row.fetchOne($0, sql: sql) } }
     func count(_ table: String) throws -> Int { try db.read { try Int.fetchOne($0, sql: "SELECT COUNT(*) FROM \(table)")! } }
+    func fill(_ tier: String, width: Double, ages: some Sequence<Int>) throws {
+        try db.write { db in
+            for age in ages {
+                let bucket = b - Double(age) * width
+                try db.execute(sql: "INSERT INTO process_\(tier)(process_id, bucket, samples) VALUES (?, ?, 1)", arguments: [pid, bucket])
+                try db.execute(sql: "INSERT INTO system_\(tier)(bucket, samples) VALUES (?, 1)", arguments: [bucket])
+            }
+        }
+    }
+    func usedBytes() throws -> Int64 {
+        try db.read {
+            try Int64.fetchOne($0, sql: """
+                SELECT (page_count - freelist_count) * page_size
+                FROM pragma_page_count, pragma_freelist_count, pragma_page_size
+                """)!
+        }
+    }
     func run(_ now: Double, _ policy: RetentionPolicy = RetentionPolicy()) throws {
         try Rollup.run(db: db, now: now, policy: policy)
     }
@@ -364,6 +381,57 @@ private struct Rig {
         try r.run(minute + 55, policy)
         #expect(try r.count("process_hour") == 0)
         #expect(try r.count("process_samples") == 15_000)
+    }
+
+    @Test func sizeCapDeletesEndedProcessesWithoutRowsFirst() throws {
+        let r = try Rig()
+        try r.fill("minute", width: 60, ages: [1, 2000])
+        try r.fill("hour", width: 3600, ages: [1, 200])
+        let oldest = b - 201 * 3600
+        let withRow = try r.addProcess(lastSeen: oldest - 60)
+        try r.exec("INSERT INTO process_hour(process_id, bucket, samples) VALUES (\(withRow), \(oldest), 1)")
+        let running = try r.addProcess(lastSeen: .infinity)
+        let tables = ["process_minute", "system_minute", "process_hour", "system_hour"]
+        let history = try tables.map { try r.buckets($0) }
+        var policy = RetentionPolicy()
+        policy.maxBytes = try r.usedBytes() + 8 * 4096
+        try r.exec("""
+            WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 2000)
+            INSERT INTO processes(pid, start_time, name, path, first_seen, last_seen)
+            SELECT i, 1, 'p', hex(zeroblob(100)), 1, \(oldest - 121) FROM n
+            """)
+        #expect(try r.usedBytes() > policy.maxBytes)
+        try r.run(b, policy)
+        #expect(try r.usedBytes() <= policy.maxBytes)
+        #expect(try r.db.read { try Int64.fetchSet($0, sql: "SELECT id FROM processes") } == [r.pid, withRow, running])
+        #expect(try tables.map { try r.buckets($0) } == history)
+    }
+
+    @Test func sizeCapKeepsRecentMinutesAndHours() throws {
+        let r = try Rig()
+        let oldestMinute = (86_400 + 3660) / 60, oldestHour = (7 * 86_400 + 90_000) / 3600
+        try r.fill("minute", width: 60, ages: [1, oldestMinute])
+        try r.fill("hour", width: 3600, ages: [1, oldestHour])
+        let recent = try r.usedBytes()
+        try r.fill("hour", width: 3600, ages: (oldestHour + 1)...(oldestHour + 1000))
+        let withOldHours = try r.usedBytes()
+        try r.fill("minute", width: 60, ages: (oldestMinute + 1)...(oldestMinute + 1000))
+        var policy = RetentionPolicy()
+        policy.maxBytes = withOldHours + 4 * 4096
+        #expect(try r.usedBytes() > policy.maxBytes)
+        try r.run(b, policy)
+        for table in ["process_minute", "system_minute"] {
+            #expect(try r.buckets(table) == [b - Double(oldestMinute) * 60, b - 60], "\(table)")
+        }
+        for table in ["process_hour", "system_hour"] { #expect(try r.count(table) == 1002, "\(table)") }
+        policy.maxBytes = recent + 4 * 4096
+        try r.run(b, policy)
+        for table in ["process_minute", "system_minute"] {
+            #expect(try r.buckets(table) == [b - Double(oldestMinute) * 60, b - 60], "\(table)")
+        }
+        for table in ["process_hour", "system_hour"] {
+            #expect(try r.buckets(table) == [b - Double(oldestHour) * 3600, b - 3600], "\(table)")
+        }
     }
 }
 
