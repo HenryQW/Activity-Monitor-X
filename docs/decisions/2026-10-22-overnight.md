@@ -790,7 +790,7 @@ The user was asleep from 02:37. For each decision: the goal, the options, my rec
 - **Cause:** the helper waited for a CPU. launchd ran it as a `Background` process, so all its threads stayed at priority 4. The queue that samples also rolls up the minute rows. In the gap, one minute of rollup took about 28 s; after it, about 0.2 s. In a later gap of 37 s, at a load of 107, its threads were ready to run in all 18 samples and got 0.10 s of CPU time. That the 564 s gap has the same cause is an inference: nobody read the thread states then.
 - **Not the cause:** sleep, memory pressure, a failed write, or nettop (it crashed after the gap ended, and another queue reads it).
 - **Options:** A, `ProcessType` `Standard` only; B, `userInitiated` on the queue only; C, both; D, the rollup on its own queue.
-- **Measured** (copies of the helper, temporary databases, 100 busy processes for 48 s, 2 copies for each setup in a run). The longest gap must be 5 s:
+- **Measured with a rollup backlog:** copies of the helper, 100 busy processes for 48 s, 2 copies for each setup in a run. Each temporary database was a copy of the real history (2.7 GB), 17 to 20 min old at the start. So the first rollup, which ran under the load, had more work than a usual one: the last minutes before the copy, one full hour for the hour tier, and the overdue deletes of old 5 s rows. This follows from the code and the times; nobody counted the rows. The longest gap must be 5 s:
 
 | Setup | Longest gap | Ticks |
 |---|---|---|
@@ -799,6 +799,20 @@ The user was asleep from 02:37. For each decision: the goal, the options, my rec
 | B | 16.5 to 16.7 s | 8 of 10 |
 | C | 5.0 to 5.1 s | 10 of 10 |
 
+- **The result depends on the database and the load.** An independent check used synthetic databases with the real row counts, 2 copies for each setup. With a usual rollup and 100 plain busy processes, no setup showed a gap (longest time between ticks 5.0 to 5.4 s). With more work or a mixed load, only C kept each tick:
+
+| Rollup and load | Before | A | B | C |
+|---|---|---|---|---|
+| Usual rollup, 100 busy processes | 5.2 to 5.4 s | 5.0 s | 5.2 to 5.4 s | 5.0 s |
+| Backlog of 35 min, 100 busy processes | 24.2 to 31.3 s | 29.6 to 32.2 s | 30.3 to 31.8 s | 5.0 s |
+| Usual rollup, 80 busy processes (40 of them `userInitiated`) and 20 loops that start processes | 49.4 to 49.5 s | 15.1 to 19.1 s | 45.9 to 52.0 s | 5.0 s |
+
 - **Call:** C. With A, a rollup uses so much CPU time that macOS lowers its priority below the other processes. With B, the process type holds the queue at priority 4. D was not measured: the ticks would still run at priority 4, and the database has one writer.
-- **Cost:** the helper now competes with apps and uses performance cores. The CPU time does not change: a tick has a median of 0.03 s each 5 s.
+- **Cost:** the helper now competes with apps and uses performance cores. It uses less CPU time but 2 to 3 times the energy, from a very low level. nettop is a child of the helper, so it also leaves background priority. At a normal load (CPU in % of one core):
+
+| Process | CPU before | CPU with C | Power before | Power with C |
+|---|---|---|---|---|
+| `amxd` | 0.72 to 0.93% | 0.27 to 0.31% | 4 to 5 mW | 12 to 14 mW |
+| `nettop` | 0.70 to 0.84% | 0.60 to 0.62% | 9 to 11 mW | 20 mW |
+
 - **Cost if wrong:** one line in `Daemon` and one value in the three copies of the property list. An installed helper gets the process type only when an install writes the property list again.
