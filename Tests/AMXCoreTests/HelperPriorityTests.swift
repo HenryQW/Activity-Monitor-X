@@ -1,7 +1,7 @@
 import Foundation
 import Testing
 
-/// Under heavy load, the helper gets CPU time only with both settings (D108).
+/// launchd limits each other process type to priority 20 or 4, and then the class of the queue has no effect (D108).
 struct HelperPriorityTests {
     private func repoFile(_ path: String) throws -> String {
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
@@ -14,9 +14,9 @@ struct HelperPriorityTests {
         "Packaging/homebrew/amx.rb",
         "website/public/install.sh",
     ])
-    func launchdDoesNotHoldTheHelperAtBackgroundPriority(path: String) throws {
+    func launchdDoesNotLimitTheHelperPriority(path: String) throws {
         let type = try #/<key>ProcessType</key>\s*<string>(\w+)</string>/#.firstMatch(in: repoFile(path))
-        #expect(type?.1 == "Standard")
+        #expect(type?.1 == "Interactive")
     }
 
     @Test func samplingQueueRunsAboveDefaultPriority() throws {
