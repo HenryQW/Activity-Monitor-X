@@ -23,7 +23,8 @@ final class Daemon: @unchecked Sendable {
     private let processes = ProcessSampler()
     private let system = SystemSampler()
     private let nettop = NettopStream()
-    private let queue = DispatchQueue(label: AMX.daemonLabel)
+    /// At the default class, a rollup under heavy load loses its priority and the ticks stop (D108).
+    private let queue = DispatchQueue(label: AMX.daemonLabel, qos: .userInitiated)
     private let log = Logger(subsystem: AMX.daemonLabel, category: "tick")
     private let xpc: Bool
     private let dbPath: String

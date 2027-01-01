@@ -783,3 +783,22 @@ The user was asleep from 02:37. For each decision: the goal, the options, my rec
 - **Call:** C. The tick knows the identity when it queues the path, so the schema does not change. A costs about 300 MB, and one more page write for each new process. B still reads 6.0 million rows in one commit, and the time grows with the history.
 - **No scan at the start:** a process that still runs after a restart of the helper is new to the sampler, so its lookup comes again and its stored row gets the team ID. A process that ended before its lookup in an earlier run stays without one. In the real database, 1 of 3,724 such paths had a team ID.
 - **Cost if wrong:** `TeamIDBackfill`, two updates in `SampleWriter` and their caller in `Daemon`; the schema does not change. A group rule on the team ID does not match a process that stays without one.
+
+## D108: The helper runs above background priority (user goal)
+
+- **Goal (user):** the helper must not stop recording. On 2027-01-01, from 15:04:10 to 15:13:34, it wrote no sample for 564 s. CPU use was 100% and the 1-minute load was 89 to 173.
+- **Cause:** the helper waited for a CPU. launchd ran it as a `Background` process, so all its threads stayed at priority 4. The queue that samples also rolls up the minute rows. In the gap, one minute of rollup took about 28 s; after it, about 0.2 s. In a later gap of 37 s, at a load of 107, its threads were ready to run in all 18 samples and got 0.10 s of CPU time. That the 564 s gap has the same cause is an inference: nobody read the thread states then.
+- **Not the cause:** sleep, memory pressure, a failed write, or nettop (it crashed after the gap ended, and another queue reads it).
+- **Options:** A, `ProcessType` `Standard` only; B, `userInitiated` on the queue only; C, both; D, the rollup on its own queue.
+- **Measured** (copies of the helper, temporary databases, 100 busy processes for 48 s, 2 copies for each setup in a run). The longest gap must be 5 s:
+
+| Setup | Longest gap | Ticks |
+|---|---|---|
+| Before | 10.5 to 16.6 s | 8 of 10 |
+| A | 11.1 s | 8 of 10 |
+| B | 16.5 to 16.7 s | 8 of 10 |
+| C | 5.0 to 5.1 s | 10 of 10 |
+
+- **Call:** C. With A, a rollup uses so much CPU time that macOS lowers its priority below the other processes. With B, the process type holds the queue at priority 4. D was not measured: the ticks would still run at priority 4, and the database has one writer.
+- **Cost:** the helper now competes with apps and uses performance cores. The CPU time does not change: a tick has a median of 0.03 s each 5 s.
+- **Cost if wrong:** one line in `Daemon` and one value in the three copies of the property list. An installed helper gets the process type only when an install writes the property list again.
