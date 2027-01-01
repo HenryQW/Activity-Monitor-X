@@ -79,7 +79,7 @@ sudo tee "$PLIST" >/dev/null <<EOF
 	<key>KeepAlive</key>
 	<true/>
 	<key>ProcessType</key>
-	<string>Standard</string>
+	<string>Interactive</string>
 </dict>
 </plist>
 EOF
